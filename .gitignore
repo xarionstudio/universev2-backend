@@ -23,6 +23,8 @@ go.work.sum
 .env
 .env.local
 .env.*.local
+# berkas env untuk compose — berisi JWT_SECRET, jangan ikut ter-commit
+.env.docker
 
 # IDE/Editor files
 .idea/

@@ -49,6 +49,11 @@ func main() {
 
 	app := fiber.New(fiber.Config{
 		AppName: cfg.AppName,
+		// Default Fiber 4MB — terlalu kecil untuk batas yang dijanjikan
+		// handler upload: foto/slide 5MB dan impor Excel 10MB. 12MB memberi
+		// ruang untuk overhead multipart; validasi ukuran per-jenis tetap
+		// dilakukan di masing-masing handler.
+		BodyLimit: 12 << 20,
 	})
 
 	app.Use(recover.New())

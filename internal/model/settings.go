@@ -57,6 +57,43 @@ type AppSettings struct {
 	MenuVis     map[string]bool `json:"menuVis"`
 }
 
+// AuthSlide is one slideshow image on the login/register pages.
+// ImageURL may point at a frontend public asset ("/login-bg.avif") or an
+// uploaded file ("/uploads/auth-slides/slide_x.jpg").
+type AuthSlide struct {
+	ID        uint      `json:"id" gorm:"column:id;primaryKey;autoIncrement"`
+	Title     string    `json:"title" gorm:"column:title"`
+	ImageURL  string    `json:"imageUrl" gorm:"column:image_url"`
+	SortOrder int       `json:"sortOrder" gorm:"column:sort_order;default:0"`
+	Active    bool      `json:"active" gorm:"column:is_active"`
+	CreatedAt time.Time `json:"-" gorm:"column:created_at"`
+	UpdatedAt time.Time `json:"-" gorm:"column:updated_at"`
+}
+
+func (AuthSlide) TableName() string { return "auth_slides" }
+
+// AuthFormOption is one dropdown option on the register form.
+// Kind is either "position" or "department".
+type AuthFormOption struct {
+	ID        uint      `json:"id" gorm:"column:id;primaryKey;autoIncrement"`
+	Kind      string    `json:"kind" gorm:"column:kind"`
+	Name      string    `json:"name" gorm:"column:name"`
+	SortOrder int       `json:"sortOrder" gorm:"column:sort_order;default:0"`
+	Active    bool      `json:"active" gorm:"column:is_active"`
+	CreatedAt time.Time `json:"-" gorm:"column:created_at"`
+	UpdatedAt time.Time `json:"-" gorm:"column:updated_at"`
+}
+
+func (AuthFormOption) TableName() string { return "auth_form_options" }
+
+// AuthPageConfig is the public payload consumed by the login/register pages
+// (GET /api/auth/page-config) — active entries only.
+type AuthPageConfig struct {
+	Slides      []AuthSlide `json:"slides"`
+	Positions   []string    `json:"positions"`
+	Departments []string    `json:"departments"`
+}
+
 type BusinessRule struct {
 	ID        uint      `json:"id" gorm:"column:id;primaryKey;autoIncrement"`
 	Category  string    `json:"category" gorm:"column:category;uniqueIndex"`

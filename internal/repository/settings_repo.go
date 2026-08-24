@@ -266,6 +266,101 @@ func (r *SettingsRepo) GetDeviceByCode(code string) (*model.DisplayDevice, error
 	return &dev, nil
 }
 
+// Auth Page (login/register slideshow + register form options)
+
+func (r *SettingsRepo) GetAuthSlides(activeOnly bool) ([]model.AuthSlide, error) {
+	slides := make([]model.AuthSlide, 0)
+	q := r.db.Model(&model.AuthSlide{})
+	if activeOnly {
+		q = q.Where("is_active = ?", true)
+	}
+	if err := q.Order("sort_order ASC, id ASC").Find(&slides).Error; err != nil {
+		return nil, err
+	}
+	return slides, nil
+}
+
+func (r *SettingsRepo) GetAuthSlideByID(id string) (*model.AuthSlide, error) {
+	sid, err := strconv.ParseUint(id, 10, 64)
+	if err != nil {
+		return nil, err
+	}
+	var slide model.AuthSlide
+	if err := r.db.Where("id = ?", uint(sid)).First(&slide).Error; err != nil {
+		return nil, err
+	}
+	return &slide, nil
+}
+
+func (r *SettingsRepo) CreateAuthSlide(s *model.AuthSlide) error {
+	// Slide baru selalu di urutan paling belakang
+	var next int
+	r.db.Model(&model.AuthSlide{}).
+		Select("COALESCE(MAX(sort_order), -1) + 1").Scan(&next)
+	s.SortOrder = next
+	return r.db.Create(s).Error
+}
+
+func (r *SettingsRepo) UpdateAuthSlide(id string, s *model.AuthSlide) error {
+	sid, err := strconv.ParseUint(id, 10, 64)
+	if err != nil {
+		return err
+	}
+	// Select eksplisit supaya boolean false ikut tersimpan (zero value GORM)
+	return r.db.Model(&model.AuthSlide{}).Where("id = ?", uint(sid)).
+		Select("title", "sort_order", "is_active").
+		Updates(s).Error
+}
+
+func (r *SettingsRepo) DeleteAuthSlide(id string) error {
+	sid, err := strconv.ParseUint(id, 10, 64)
+	if err != nil {
+		return err
+	}
+	return r.db.Where("id = ?", uint(sid)).Delete(&model.AuthSlide{}).Error
+}
+
+func (r *SettingsRepo) GetAuthOptions(kind string, activeOnly bool) ([]model.AuthFormOption, error) {
+	opts := make([]model.AuthFormOption, 0)
+	q := r.db.Model(&model.AuthFormOption{})
+	if kind != "" {
+		q = q.Where("kind = ?", kind)
+	}
+	if activeOnly {
+		q = q.Where("is_active = ?", true)
+	}
+	if err := q.Order("kind ASC, sort_order ASC, id ASC").Find(&opts).Error; err != nil {
+		return nil, err
+	}
+	return opts, nil
+}
+
+func (r *SettingsRepo) CreateAuthOption(o *model.AuthFormOption) error {
+	var next int
+	r.db.Model(&model.AuthFormOption{}).Where("kind = ?", o.Kind).
+		Select("COALESCE(MAX(sort_order), -1) + 1").Scan(&next)
+	o.SortOrder = next
+	return r.db.Create(o).Error
+}
+
+func (r *SettingsRepo) UpdateAuthOption(id string, o *model.AuthFormOption) error {
+	oid, err := strconv.ParseUint(id, 10, 64)
+	if err != nil {
+		return err
+	}
+	return r.db.Model(&model.AuthFormOption{}).Where("id = ?", uint(oid)).
+		Select("name", "sort_order", "is_active").
+		Updates(o).Error
+}
+
+func (r *SettingsRepo) DeleteAuthOption(id string) error {
+	oid, err := strconv.ParseUint(id, 10, 64)
+	if err != nil {
+		return err
+	}
+	return r.db.Where("id = ?", uint(oid)).Delete(&model.AuthFormOption{}).Error
+}
+
 // Business Rules
 
 func (r *SettingsRepo) GetAllBusinessRules() ([]model.BusinessRule, error) {

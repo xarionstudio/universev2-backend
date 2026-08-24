@@ -62,6 +62,9 @@ func SetupRoutes(app *fiber.App, cfg *config.Config, db *gorm.DB, fpWorker *work
 	auth.Post("/login", authH.Login)
 	auth.Post("/register", authH.Register)
 	auth.Post("/refresh", authH.RefreshToken)
+	// Konfigurasi tampilan halaman login/register (slide + opsi dropdown) —
+	// publik karena dibutuhkan sebelum ada sesi.
+	auth.Get("/page-config", settingsH.GetAuthPageConfig)
 
 	// Protected routes (JWT middleware)
 	protected := api.Group("", middleware.AuthMiddleware(cfg))
@@ -207,6 +210,17 @@ func SetupRoutes(app *fiber.App, cfg *config.Config, db *gorm.DB, fpWorker *work
 	settingsGroup.Post("/displays", rbac.RequirePermission("settings", "manage"), settingsH.CreateDisplay)
 	settingsGroup.Put("/displays/:id", rbac.RequirePermission("settings", "manage"), settingsH.UpdateDisplay)
 	settingsGroup.Delete("/displays/:id", rbac.RequirePermission("settings", "manage"), settingsH.DeleteDisplay)
+
+	// Auth page (login/register) slideshow & register form options
+	settingsGroup.Get("/auth-slides", settingsH.GetAuthSlides)
+	settingsGroup.Post("/auth-slides", rbac.RequirePermission("settings", "manage"), settingsH.CreateAuthSlide)
+	settingsGroup.Put("/auth-slides/:id", rbac.RequirePermission("settings", "manage"), settingsH.UpdateAuthSlide)
+	settingsGroup.Delete("/auth-slides/:id", rbac.RequirePermission("settings", "manage"), settingsH.DeleteAuthSlide)
+
+	settingsGroup.Get("/auth-options", settingsH.GetAuthOptions)
+	settingsGroup.Post("/auth-options", rbac.RequirePermission("settings", "manage"), settingsH.CreateAuthOption)
+	settingsGroup.Put("/auth-options/:id", rbac.RequirePermission("settings", "manage"), settingsH.UpdateAuthOption)
+	settingsGroup.Delete("/auth-options/:id", rbac.RequirePermission("settings", "manage"), settingsH.DeleteAuthOption)
 
 	// Display Heartbeat
 	api.Get("/displays/:code/heartbeat", settingsH.GetDisplayHeartbeat)

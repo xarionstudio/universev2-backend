@@ -2,9 +2,11 @@ package handler
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -303,6 +305,223 @@ func (h *SettingsHandler) GetDisplayHeartbeat(c fiber.Ctx) error {
 		"online": dev.Online,
 		"hb":     hb,
 	})
+}
+
+// Auth Page (login/register slideshow + register form options)
+
+// GetAuthPageConfig is PUBLIC (registered on the /api/auth group, outside
+// AuthMiddleware) — the login/register pages need slides & dropdown options
+// before anyone is logged in.
+func (h *SettingsHandler) GetAuthPageConfig(c fiber.Ctx) error {
+	cfg, err := h.settingsSvc.GetAuthPageConfig()
+	if err != nil {
+		return response.Error(c, fiber.StatusInternalServerError, "Failed to fetch auth page config: "+err.Error())
+	}
+	return response.Success(c, fiber.StatusOK, "Success fetch auth page config", cfg)
+}
+
+func (h *SettingsHandler) GetAuthSlides(c fiber.Ctx) error {
+	slides, err := h.settingsSvc.GetAuthSlides()
+	if err != nil {
+		return response.Error(c, fiber.StatusInternalServerError, "Failed to fetch auth slides: "+err.Error())
+	}
+	return response.Success(c, fiber.StatusOK, "Success fetch auth slides", slides)
+}
+
+// CreateAuthSlide handles slideshow image upload.
+// POST /api/settings/auth-slides  (multipart/form-data, fields: "file", "title")
+func (h *SettingsHandler) CreateAuthSlide(c fiber.Ctx) error {
+	file, err := c.FormFile("file")
+	if err != nil {
+		return response.Error(c, fiber.StatusBadRequest, "File is required (field: 'file')")
+	}
+
+	safeFilename := strings.ReplaceAll(file.Filename, "..", "")
+	safeFilename = strings.ReplaceAll(safeFilename, "/", "")
+	safeFilename = strings.ReplaceAll(safeFilename, "\\", "")
+	ext := strings.ToLower(filepath.Ext(safeFilename))
+
+	contentType := file.Header.Get("Content-Type")
+	allowedMIME := map[string]bool{
+		"image/jpeg": true, "image/jpg": true, "image/png": true,
+		"image/webp": true, "image/avif": true,
+		"application/octet-stream": true, // allow if extension is valid
+	}
+	allowedExt := map[string]bool{
+		".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".avif": true,
+	}
+	if !allowedExt[ext] && !allowedMIME[contentType] {
+		return response.Error(c, fiber.StatusBadRequest, "Only image files (JPG, PNG, WEBP, AVIF) are allowed")
+	}
+	if ext != "" && !allowedExt[ext] {
+		return response.Error(c, fiber.StatusBadRequest, "Only image files (JPG, PNG, WEBP, AVIF) are allowed")
+	}
+
+	const maxFileSize = 5 << 20 // 5MB
+	if file.Size > maxFileSize {
+		return response.Error(c, fiber.StatusBadRequest, "File size exceeds maximum limit of 5MB")
+	}
+
+	slideDir := filepath.Join(h.uploadDir, "auth-slides")
+	if err := os.MkdirAll(slideDir, 0755); err != nil {
+		return response.Error(c, fiber.StatusInternalServerError, "Failed to create upload directory: "+err.Error())
+	}
+
+	if ext == "" {
+		switch contentType {
+		case "image/png":
+			ext = ".png"
+		case "image/webp":
+			ext = ".webp"
+		case "image/avif":
+			ext = ".avif"
+		default:
+			ext = ".jpg"
+		}
+	}
+	fileName := fmt.Sprintf("slide_%d%s", time.Now().UnixNano(), ext)
+	filePath := filepath.Join(slideDir, fileName)
+	if err := c.SaveFile(file, filePath); err != nil {
+		return response.Error(c, fiber.StatusInternalServerError, "Failed to save file: "+err.Error())
+	}
+
+	slide := &model.AuthSlide{
+		Title:    strings.TrimSpace(c.FormValue("title")),
+		ImageURL: "/uploads/auth-slides/" + fileName,
+		Active:   true,
+	}
+	if err := h.settingsSvc.CreateAuthSlide(slide); err != nil {
+		// Baris DB gagal — jangan tinggalkan berkas yatim di disk
+		_ = os.Remove(filePath)
+		msg := err.Error()
+		if msg == "slide title is too long (max 100 characters)" {
+			return sendValidationError(c, "title", msg)
+		}
+		return response.Error(c, fiber.StatusInternalServerError, "Failed to create slide: "+msg)
+	}
+	return response.Success(c, fiber.StatusCreated, "Slide created successfully", slide)
+}
+
+func (h *SettingsHandler) UpdateAuthSlide(c fiber.Ctx) error {
+	id := c.Params("id")
+	var slide model.AuthSlide
+	if err := c.Bind().JSON(&slide); err != nil {
+		return response.Error(c, fiber.StatusBadRequest, "Invalid request body")
+	}
+
+	if err := h.settingsSvc.UpdateAuthSlide(id, &slide); err != nil {
+		msg := err.Error()
+		switch msg {
+		case "slide ID is required":
+			return response.Error(c, fiber.StatusBadRequest, msg)
+		case "slide title is too long (max 100 characters)":
+			return sendValidationError(c, "title", msg)
+		default:
+			return response.Error(c, fiber.StatusInternalServerError, "Failed to update slide: "+msg)
+		}
+	}
+	return response.Success(c, fiber.StatusOK, "Slide updated successfully", nil)
+}
+
+func (h *SettingsHandler) DeleteAuthSlide(c fiber.Ctx) error {
+	id := c.Params("id")
+	slide, err := h.settingsSvc.DeleteAuthSlide(id)
+	if err != nil {
+		msg := err.Error()
+		switch msg {
+		case "slide ID is required":
+			return response.Error(c, fiber.StatusBadRequest, msg)
+		case "slide not found":
+			return response.Error(c, fiber.StatusNotFound, msg)
+		default:
+			return response.Error(c, fiber.StatusInternalServerError, "Failed to delete slide: "+msg)
+		}
+	}
+
+	// Hapus berkas fisiknya juga — tapi hanya untuk hasil upload kita sendiri;
+	// aset public frontend ("/login-bg.avif") bukan milik backend.
+	if rel, ok := strings.CutPrefix(slide.ImageURL, "/uploads/"); ok {
+		rel = filepath.Clean(filepath.FromSlash(rel))
+		if rel != "." && !strings.Contains(rel, "..") {
+			_ = os.Remove(filepath.Join(h.uploadDir, rel))
+		}
+	}
+	return response.Success(c, fiber.StatusOK, "Slide deleted successfully", nil)
+}
+
+func (h *SettingsHandler) GetAuthOptions(c fiber.Ctx) error {
+	kind := c.Query("kind")
+	opts, err := h.settingsSvc.GetAuthOptions(kind)
+	if err != nil {
+		msg := err.Error()
+		if msg == "option kind must be 'position' or 'department'" {
+			return response.Error(c, fiber.StatusBadRequest, msg)
+		}
+		return response.Error(c, fiber.StatusInternalServerError, "Failed to fetch auth options: "+msg)
+	}
+	return response.Success(c, fiber.StatusOK, "Success fetch auth options", opts)
+}
+
+func (h *SettingsHandler) CreateAuthOption(c fiber.Ctx) error {
+	var o model.AuthFormOption
+	if err := c.Bind().JSON(&o); err != nil {
+		return response.Error(c, fiber.StatusBadRequest, "Invalid request body")
+	}
+	o.Name = strings.TrimSpace(o.Name)
+	o.Active = true
+
+	if err := h.settingsSvc.CreateAuthOption(&o); err != nil {
+		msg := err.Error()
+		switch {
+		case msg == "option kind must be 'position' or 'department'":
+			return sendValidationError(c, "kind", msg)
+		case msg == "option name is required" ||
+			msg == "option name is too long (max 100 characters)":
+			return sendValidationError(c, "name", msg)
+		case strings.Contains(msg, "duplicate key"):
+			return sendValidationError(c, "name", "Option with this name already exists")
+		default:
+			return response.Error(c, fiber.StatusInternalServerError, "Failed to create option: "+msg)
+		}
+	}
+	return response.Success(c, fiber.StatusCreated, "Option created successfully", o)
+}
+
+func (h *SettingsHandler) UpdateAuthOption(c fiber.Ctx) error {
+	id := c.Params("id")
+	var o model.AuthFormOption
+	if err := c.Bind().JSON(&o); err != nil {
+		return response.Error(c, fiber.StatusBadRequest, "Invalid request body")
+	}
+	o.Name = strings.TrimSpace(o.Name)
+
+	if err := h.settingsSvc.UpdateAuthOption(id, &o); err != nil {
+		msg := err.Error()
+		switch {
+		case msg == "option ID is required":
+			return response.Error(c, fiber.StatusBadRequest, msg)
+		case msg == "option name is required" ||
+			msg == "option name is too long (max 100 characters)":
+			return sendValidationError(c, "name", msg)
+		case strings.Contains(msg, "duplicate key"):
+			return sendValidationError(c, "name", "Option with this name already exists")
+		default:
+			return response.Error(c, fiber.StatusInternalServerError, "Failed to update option: "+msg)
+		}
+	}
+	return response.Success(c, fiber.StatusOK, "Option updated successfully", nil)
+}
+
+func (h *SettingsHandler) DeleteAuthOption(c fiber.Ctx) error {
+	id := c.Params("id")
+	if err := h.settingsSvc.DeleteAuthOption(id); err != nil {
+		msg := err.Error()
+		if msg == "option ID is required" {
+			return response.Error(c, fiber.StatusBadRequest, msg)
+		}
+		return response.Error(c, fiber.StatusInternalServerError, "Failed to delete option: "+msg)
+	}
+	return response.Success(c, fiber.StatusOK, "Option deleted successfully", nil)
 }
 
 // Business Rules
