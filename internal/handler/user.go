@@ -77,6 +77,8 @@ func (h *UserHandler) UpdateUser(c fiber.Ctx) error {
 			return sendValidationError(c, "name", "Name is required")
 		case "invalid email format":
 			return sendValidationError(c, "email", "Invalid email format")
+		case "email is already in use":
+			return response.Error(c, fiber.StatusConflict, "Email is already in use")
 		case "at least one role is required":
 			return sendValidationError(c, "roles", "At least one role is required")
 		case "NIK must be exactly 9 digits":

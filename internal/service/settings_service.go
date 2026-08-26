@@ -1,7 +1,10 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"universev/internal/model"
 	internalpkg "universev/internal/pkg"
@@ -227,4 +230,72 @@ func (s *SettingsService) GetBusinessRuleByCategory(category string) (*model.Bus
 
 func (s *SettingsService) UpsertBusinessRule(category string, rulesJSON string, updatedBy string) error {
 	return s.repo.UpsertBusinessRule(category, rulesJSON, updatedBy)
+}
+
+// Registration (role default untuk akun yang baru mendaftar)
+
+const (
+	// RegistrationRuleCategory adalah category di tabel business_rules yang
+	// menyimpan aturan pendaftaran (rules JSON: {"defaultRoleId":"3"}).
+	RegistrationRuleCategory = "registration"
+	// FallbackRegistrationRoleID = Viewer (seed 000002) — dipakai bila
+	// pengaturan kosong/rusak supaya pendaftaran tidak pernah gagal.
+	FallbackRegistrationRoleID = "3"
+)
+
+// defaultRoleIDFromRules mengambil defaultRoleId dari string JSON rules.
+// Mengembalikan "" bila JSON rusak / field kosong — pemanggil yang fallback.
+// Nilai angka ditoleransi karena category ini juga bisa ditulis lewat
+// endpoint business-rules generik.
+func defaultRoleIDFromRules(rulesJSON string) string {
+	var rules map[string]interface{}
+	if err := json.Unmarshal([]byte(rulesJSON), &rules); err != nil {
+		return ""
+	}
+	switch v := rules["defaultRoleId"].(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case float64:
+		if v > 0 && v == float64(uint64(v)) {
+			return strconv.FormatUint(uint64(v), 10)
+		}
+	}
+	return ""
+}
+
+// GetRegistrationDefaultRoleID membaca role default pendaftar baru dari
+// business_rules; fallback aman ke Viewer bila belum diatur/rusak.
+// Catatan: validasi "role masih ada & tidak terkunci" dilakukan pemakai
+// (handler settings / AuthService.Register) karena butuh RoleRepo.
+func (s *SettingsService) GetRegistrationDefaultRoleID() string {
+	rule, err := s.repo.GetBusinessRuleByCategory(RegistrationRuleCategory)
+	if err != nil {
+		return FallbackRegistrationRoleID
+	}
+	if id := defaultRoleIDFromRules(rule.Rules); id != "" {
+		return id
+	}
+	return FallbackRegistrationRoleID
+}
+
+// SetRegistrationDefaultRoleID menyimpan role default pendaftar baru.
+// Key lain pada category "registration" (bila ada) tetap dipertahankan.
+func (s *SettingsService) SetRegistrationDefaultRoleID(roleID string, updatedBy string) error {
+	if internalpkg.IsTrimmedEmpty(roleID) {
+		return fmt.Errorf("default role is required")
+	}
+	rules := map[string]interface{}{}
+	if rule, err := s.repo.GetBusinessRuleByCategory(RegistrationRuleCategory); err == nil {
+		// JSON lama rusak → mulai dari objek kosong
+		_ = json.Unmarshal([]byte(rule.Rules), &rules)
+		if rules == nil {
+			rules = map[string]interface{}{}
+		}
+	}
+	rules["defaultRoleId"] = strings.TrimSpace(roleID)
+	buf, err := json.Marshal(rules)
+	if err != nil {
+		return err
+	}
+	return s.repo.UpsertBusinessRule(RegistrationRuleCategory, string(buf), updatedBy)
 }

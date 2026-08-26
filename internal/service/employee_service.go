@@ -187,11 +187,20 @@ func (s *EmployeeService) ImportEmployeesFromExcel(data []byte) (imported, skipp
 
 // ExportEmployeesToExcel generates an xlsx for employees matching the given filter.
 func (s *EmployeeService) ExportEmployeesToExcel(f filter.Params) ([]byte, error) {
-	// Fetch all (no page limit) with a very large perPage
+	// ListPaginated caps at MaxPerPage per call — walk every page so the
+	// export is complete once the data outgrows a single page.
 	p := pagination.Params{Page: 1, PerPage: pagination.MaxPerPage}
-	employees, _, err := s.repo.ListPaginated(f, p)
-	if err != nil {
-		return nil, err
+	var all []model.Employee
+	for {
+		batch, total, err := s.repo.ListPaginated(f, p)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+		if len(batch) == 0 || int64(len(all)) >= total {
+			break
+		}
+		p.Page++
 	}
-	return export.GenerateEmployeeExcel(employees)
+	return export.GenerateEmployeeExcel(all)
 }

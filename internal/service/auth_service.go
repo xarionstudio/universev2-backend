@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"universev/internal/config"
@@ -12,19 +13,32 @@ import (
 	"universev/internal/repository"
 )
 
+// RegisterEmailDomain locks self-registration to the company email domain.
+// Keep in sync with EMAIL_DOMAIN on the frontend register page; existing
+// accounts on other domains are unaffected (login does not check this).
+const RegisterEmailDomain = "@universe.com"
+
 // AuthService handles authentication business logic
 type AuthService struct {
-	cfg      *config.Config
-	userRepo *repository.UserRepo
-	roleRepo *repository.RoleRepo
+	cfg         *config.Config
+	userRepo    *repository.UserRepo
+	roleRepo    *repository.RoleRepo
+	settingsSvc *SettingsService
 }
 
-// NewAuthService creates a new AuthService
-func NewAuthService(cfg *config.Config, userRepo *repository.UserRepo, roleRepo *repository.RoleRepo) *AuthService {
+// NewAuthService creates a new AuthService. settingsRepo supplies the
+// superadmin-configured default role for new registrations (may be nil in
+// legacy call sites — Register then falls back to Viewer).
+func NewAuthService(cfg *config.Config, userRepo *repository.UserRepo, roleRepo *repository.RoleRepo, settingsRepo *repository.SettingsRepo) *AuthService {
+	var settingsSvc *SettingsService
+	if settingsRepo != nil {
+		settingsSvc = NewSettingsService(settingsRepo)
+	}
 	return &AuthService{
-		cfg:      cfg,
-		userRepo: userRepo,
-		roleRepo: roleRepo,
+		cfg:         cfg,
+		userRepo:    userRepo,
+		roleRepo:    roleRepo,
+		settingsSvc: settingsSvc,
 	}
 }
 
@@ -112,13 +126,18 @@ func (s *AuthService) Register(req dto.RegisterRequest) (*RegisterResult, error)
 	if !internalpkg.IsValidEmail(req.Email) {
 		return nil, fmt.Errorf("invalid email format")
 	}
+	if !strings.HasSuffix(strings.ToLower(strings.TrimSpace(req.Email)), RegisterEmailDomain) {
+		return nil, fmt.Errorf("email must use the " + RegisterEmailDomain + " domain")
+	}
 	if !internalpkg.IsPasswordStrong(req.Password) {
 		return nil, fmt.Errorf("password must be at least 8 characters and contain both letters and numbers")
 	}
 	if len(req.Password) > 72 {
 		return nil, fmt.Errorf("password must not exceed 72 characters")
 	}
-	if len(req.Name) > 100 {
+	// Hitung karakter (rune), bukan byte — konsisten dengan batas judul di
+	// settings_service.go dan paritas dengan maxLength=100 di form register.
+	if len([]rune(req.Name)) > 100 {
 		return nil, fmt.Errorf("name must not exceed 100 characters")
 	}
 	if len(req.NIK) > 9 {
@@ -145,9 +164,11 @@ func (s *AuthService) Register(req dto.RegisterRequest) (*RegisterResult, error)
 		PasswordHash: hash,
 		PasswordSalt: salt,
 		IsActive:     true,
-		Roles:        []string{"3"},
-		CreatedAt:    now,
-		UpdatedAt:    now,
+		// Role selalu ditentukan server dari pengaturan superadmin —
+		// payload register dari klien tidak pernah membawa role.
+		Roles:     []string{s.resolveDefaultRoleID()},
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 
 	if err := s.userRepo.Create(user); err != nil {
@@ -155,6 +176,35 @@ func (s *AuthService) Register(req dto.RegisterRequest) (*RegisterResult, error)
 	}
 
 	return &RegisterResult{User: user}, nil
+}
+
+// resolveDefaultRoleID returns the role ID for newly registered accounts:
+// the superadmin-configured default (business_rules category "registration")
+// when it still points at an existing, unlocked role — otherwise the safe
+// fallback (Viewer). The value is never taken from the client payload.
+func (s *AuthService) resolveDefaultRoleID() string {
+	roleID := FallbackRegistrationRoleID
+	if s.settingsSvc != nil {
+		roleID = s.settingsSvc.GetRegistrationDefaultRoleID()
+	}
+	if roleID == FallbackRegistrationRoleID {
+		return roleID
+	}
+
+	// Validate the configured role still exists and is not locked
+	// (e.g. it was deleted, or the raw business rule was hand-edited).
+	if s.roleRepo == nil {
+		return FallbackRegistrationRoleID
+	}
+	id, err := strconv.ParseUint(roleID, 10, 64)
+	if err != nil {
+		return FallbackRegistrationRoleID
+	}
+	role, err := s.roleRepo.GetByID(uint(id))
+	if err != nil || role == nil || role.IsLocked {
+		return FallbackRegistrationRoleID
+	}
+	return roleID
 }
 
 // RefreshTokenResult contains the refresh token response data

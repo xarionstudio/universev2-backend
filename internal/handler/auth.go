@@ -14,9 +14,9 @@ type AuthHandler struct {
 	authSvc *service.AuthService
 }
 
-func NewAuthHandler(cfg *config.Config, userRepo *repository.UserRepo, roleRepo *repository.RoleRepo) *AuthHandler {
+func NewAuthHandler(cfg *config.Config, userRepo *repository.UserRepo, roleRepo *repository.RoleRepo, settingsRepo *repository.SettingsRepo) *AuthHandler {
 	return &AuthHandler{
-		authSvc: service.NewAuthService(cfg, userRepo, roleRepo),
+		authSvc: service.NewAuthService(cfg, userRepo, roleRepo, settingsRepo),
 	}
 }
 
@@ -73,6 +73,8 @@ func (h *AuthHandler) Register(c fiber.Ctx) error {
 			return sendValidationError(c, "nik", "NIK must be exactly 9 digits")
 		case "invalid email format":
 			return sendValidationError(c, "email", "Invalid email format")
+		case "email must use the " + service.RegisterEmailDomain + " domain":
+			return sendValidationError(c, "email", "Email must use the "+service.RegisterEmailDomain+" domain")
 		case "password must be at least 8 characters and contain both letters and numbers":
 			return sendValidationError(c, "password", "Password must be at least 8 characters and contain both letters and numbers")
 		case "password must not exceed 72 characters":

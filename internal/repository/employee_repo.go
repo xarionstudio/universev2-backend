@@ -68,11 +68,20 @@ func nullIfEmpty(s string) interface{} {
 }
 
 func (r *EmployeeRepo) Update(nik string, emp *model.Employee) error {
-	return r.db.Model(&model.Employee{}).Where("nik = ?", nik).
-		Select("name", "dept", "pos", "simper", "simper_exp", "status", "company", "equip_type",
-			"join_date", "exp_date", "license_type", "mcu_status", "med_history", "blood_type",
-			"bpjs_no", "mess_name", "room_no", "phone", "emergency_contact", "photo_url").
-		Updates(emp).Error
+	// Mirror Create: empty date strings must become NULL, or PostgreSQL
+	// rejects the write (SQLSTATE 22007) and rows with optional dates left
+	// blank can never be edited again.
+	updates := map[string]interface{}{
+		"name": emp.Name, "dept": emp.Dept, "pos": emp.Pos,
+		"simper": emp.Simper, "simper_exp": nullIfEmpty(emp.SimperExp),
+		"status": emp.Status, "company": emp.Company, "equip_type": emp.Equip,
+		"join_date": nullIfEmpty(emp.Join), "exp_date": nullIfEmpty(emp.Exp),
+		"license_type": emp.License, "mcu_status": emp.MCU,
+		"med_history": emp.Medis, "blood_type": emp.Blood, "bpjs_no": emp.BPJS,
+		"mess_name": emp.Mess, "room_no": emp.Kamar, "phone": emp.HP,
+		"emergency_contact": emp.Emergency, "photo_url": emp.Foto,
+	}
+	return r.db.Model(&model.Employee{}).Where("nik = ?", nik).Updates(updates).Error
 }
 
 func (r *EmployeeRepo) Delete(nik string) error {

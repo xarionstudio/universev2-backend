@@ -104,6 +104,9 @@ func (s *UserService) UpdateUser(id string, req dto.UpdateUserRequest) error {
 	if !internalpkg.IsValidEmail(req.Email) {
 		return fmt.Errorf("invalid email format")
 	}
+	if other, gerr := s.userRepo.GetByEmail(req.Email); gerr == nil && other != nil && other.ID != uint(uid) {
+		return fmt.Errorf("email is already in use")
+	}
 	if len(req.Roles) == 0 {
 		return fmt.Errorf("at least one role is required")
 	}

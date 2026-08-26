@@ -82,9 +82,13 @@ func main() {
 		fpWorker = worker.NewFingerprintWorker(fpRepo, attRepo)
 
 		if cfg.FingerprintEnabled {
-			fpWorker.Start(60 * time.Second)
+			syncInterval := time.Duration(cfg.FingerprintSyncIntervalSec) * time.Second
+			if syncInterval <= 0 {
+				syncInterval = 60 * time.Second
+			}
+			fpWorker.Start(syncInterval)
 			defer fpWorker.Stop()
-			log.Println("[Server] Fingerprint worker started (polling every 60s).")
+			log.Printf("[Server] Fingerprint worker started (polling every %v).", syncInterval)
 		} else {
 			log.Println("[Server] Fingerprint worker disabled (FINGERPRINT_ENABLED=false).")
 		}

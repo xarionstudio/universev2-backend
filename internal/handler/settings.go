@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,13 +20,15 @@ import (
 type SettingsHandler struct {
 	settingsSvc *service.SettingsService
 	repo        *repository.SettingsRepo
+	roleRepo    *repository.RoleRepo
 	uploadDir   string
 }
 
-func NewSettingsHandler(repo *repository.SettingsRepo, uploadDir string) *SettingsHandler {
+func NewSettingsHandler(repo *repository.SettingsRepo, roleRepo *repository.RoleRepo, uploadDir string) *SettingsHandler {
 	return &SettingsHandler{
 		settingsSvc: service.NewSettingsService(repo),
 		repo:        repo,
+		roleRepo:    roleRepo,
 		uploadDir:   uploadDir,
 	}
 }
@@ -597,4 +600,99 @@ func (h *SettingsHandler) UpsertBusinessRule(c fiber.Ctx) error {
 	}
 
 	return response.Success(c, fiber.StatusOK, "Business rule updated successfully", nil)
+}
+
+// Registration (role default untuk akun yang baru mendaftar)
+
+// registrationRoleOption adalah role yang boleh dijadikan default pendaftar
+// baru — role terkunci (Superadmin) tidak pernah ditawarkan.
+type registrationRoleOption struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+// GetRegistrationSettings mengembalikan role default pendaftar baru beserta
+// daftar role yang boleh dipilih (is_locked = false saja).
+// GET /api/settings/registration
+func (h *SettingsHandler) GetRegistrationSettings(c fiber.Ctx) error {
+	roles, err := h.roleRepo.GetAll()
+	if err != nil {
+		return response.Error(c, fiber.StatusInternalServerError, "Failed to fetch roles: "+err.Error())
+	}
+
+	options := make([]registrationRoleOption, 0, len(roles))
+	for _, r := range roles {
+		if r.IsLocked {
+			continue
+		}
+		options = append(options, registrationRoleOption{
+			ID:          strconv.FormatUint(uint64(r.ID), 10),
+			Name:        r.Name,
+			Description: r.Description,
+		})
+	}
+
+	// Kembalikan nilai efektif: bila role tersimpan sudah dihapus/terkunci,
+	// register akan fallback ke Viewer — tampilkan itu juga di sini.
+	defaultRoleID := h.settingsSvc.GetRegistrationDefaultRoleID()
+	found := false
+	for _, o := range options {
+		if o.ID == defaultRoleID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		defaultRoleID = service.FallbackRegistrationRoleID
+	}
+
+	return response.Success(c, fiber.StatusOK, "Success fetch registration settings", fiber.Map{
+		"defaultRoleId": defaultRoleID,
+		"roles":         options,
+	})
+}
+
+// UpdateRegistrationSettings menyetel role default pendaftar baru.
+// PUT /api/settings/registration  body: {"defaultRoleId":"3"}
+// Role harus ada di DB dan tidak terkunci — selain itu 422.
+func (h *SettingsHandler) UpdateRegistrationSettings(c fiber.Ctx) error {
+	var req struct {
+		DefaultRoleID string `json:"defaultRoleId"`
+	}
+	if err := c.Bind().JSON(&req); err != nil {
+		return response.Error(c, fiber.StatusBadRequest, "Invalid request body")
+	}
+
+	roleID := strings.TrimSpace(req.DefaultRoleID)
+	if roleID == "" {
+		return sendValidationError(c, "defaultRoleId", "Default role is required")
+	}
+	id, err := strconv.ParseUint(roleID, 10, 64)
+	if err != nil {
+		return sendValidationError(c, "defaultRoleId", "Role not found")
+	}
+	role, err := h.roleRepo.GetByID(uint(id))
+	if err != nil || role == nil {
+		return sendValidationError(c, "defaultRoleId", "Role not found")
+	}
+	if role.IsLocked {
+		return sendValidationError(c, "defaultRoleId", "Locked role cannot be used as default role")
+	}
+	// Simpan bentuk kanonis ("03" -> "3") supaya nilai tersimpan selalu cocok
+	// dengan option ID pada GET dan user.Roles hasil register.
+	roleID = strconv.FormatUint(id, 10)
+
+	updatedBy := "system"
+	if username, ok := c.Locals("username").(string); ok && username != "" {
+		updatedBy = username
+	}
+
+	if err := h.settingsSvc.SetRegistrationDefaultRoleID(roleID, updatedBy); err != nil {
+		return response.Error(c, fiber.StatusInternalServerError, "Failed to update registration settings: "+err.Error())
+	}
+
+	return response.Success(c, fiber.StatusOK, "Registration settings updated successfully", fiber.Map{
+		"defaultRoleId": roleID,
+	})
 }

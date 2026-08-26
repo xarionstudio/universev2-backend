@@ -12,6 +12,10 @@ run:
 dev:
 	air
 
+# Run mock Solution X100C fingerprint device (test attendance sync without hardware)
+mock-device:
+	go run ./cmd/mockdevice
+
 # Run tests
 test:
 	go test ./...

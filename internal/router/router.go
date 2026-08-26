@@ -38,7 +38,7 @@ func SetupRoutes(app *fiber.App, cfg *config.Config, db *gorm.DB, fpWorker *work
 	fleetSvc := service.NewFleetService(fleetRepo, settingsRepo)
 
 	// Initialize Handlers
-	authH := handler.NewAuthHandler(cfg, userRepo, roleRepo)
+	authH := handler.NewAuthHandler(cfg, userRepo, roleRepo, settingsRepo)
 	empH := handler.NewEmployeeHandler(empRepo, cfg.UploadDir)
 	ftwH := handler.NewFitworkHandler(ftwRepo, settingsRepo)
 	rosterH := handler.NewRosterHandler(rosterRepo, attRepo, cfg.UploadDir)
@@ -49,8 +49,8 @@ func SetupRoutes(app *fiber.App, cfg *config.Config, db *gorm.DB, fpWorker *work
 	userH := handler.NewUserHandler(userRepo, roleRepo)
 	roleH := handler.NewRoleHandler(roleRepo)
 	notifH := handler.NewNotificationHandler(notifRepo)
-	settingsH := handler.NewSettingsHandler(settingsRepo, cfg.UploadDir)
-	fpH := handler.NewFingerprintHandler(cfg, fpRepo, fpWorker)
+	settingsH := handler.NewSettingsHandler(settingsRepo, roleRepo, cfg.UploadDir)
+	fpH := handler.NewFingerprintHandler(fpRepo, fpWorker)
 	profileH := handler.NewProfileHandler(userRepo)
 	weatherH := handler.NewWeatherHandler()
 
@@ -221,6 +221,12 @@ func SetupRoutes(app *fiber.App, cfg *config.Config, db *gorm.DB, fpWorker *work
 	settingsGroup.Post("/auth-options", rbac.RequirePermission("settings", "manage"), settingsH.CreateAuthOption)
 	settingsGroup.Put("/auth-options/:id", rbac.RequirePermission("settings", "manage"), settingsH.UpdateAuthOption)
 	settingsGroup.Delete("/auth-options/:id", rbac.RequirePermission("settings", "manage"), settingsH.DeleteAuthOption)
+
+	// Role default untuk akun yang baru mendaftar (disimpan di business_rules
+	// category "registration") — hanya role tidak terkunci yang bisa dipilih,
+	// dan nilainya TIDAK dibocorkan lewat endpoint publik page-config.
+	settingsGroup.Get("/registration", settingsH.GetRegistrationSettings)
+	settingsGroup.Put("/registration", rbac.RequirePermission("settings", "manage"), settingsH.UpdateRegistrationSettings)
 
 	// Display Heartbeat
 	api.Get("/displays/:code/heartbeat", settingsH.GetDisplayHeartbeat)

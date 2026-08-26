@@ -158,38 +158,161 @@ func deriveShiftCodeForTime(t time.Time) string {
 	return "N"
 }
 
+// deriveShiftCodeForClock menderivasi kode shift D/N dari jam "HH:MM".
+// Day shift: 04:00 - 17:59, Night shift: 18:00 - 03:59 (sama dengan
+// deriveShiftCodeForTime, tapi murni dari string jam agar bisa diuji tanpa DB).
+func deriveShiftCodeForClock(clock string) string {
+	parts := strings.SplitN(strings.TrimSpace(clock), ":", 2)
+	hour, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return "D" // jam absen selalu hasil Format("15:04"); fallback defensif saja
+	}
+	if hour >= 4 && hour < 18 {
+		return "D"
+	}
+	return "N"
+}
+
+// scanState adalah bagian baris absen yang bisa berubah karena satu scan
+// fingerprint. Dipisah sebagai struct murni supaya logika keputusan
+// FIRST/LAST bisa diuji tanpa database.
+type scanState struct {
+	Code string // kode shift (D/N hasil derivasi, atau kode roster dari SyncAttendanceBoard)
+	In   string // jam scan paling awal "HH:MM" ("" = belum ada scan)
+	InM  string // mesin yang mencatat In
+	Out  string // jam scan paling akhir "HH:MM" ("" = belum ada >= 2 scan berbeda)
+	OutM string // mesin yang mencatat Out
+	St   string // status ("hadir", "belum", dst)
+}
+
+// applyScanFirstLast melipat satu scan (jam "HH:MM" + label mesin) ke state
+// baris absen dengan semantik FIRST/LAST:
+//   - In  = scan paling awal pada hari itu
+//   - Out = scan paling akhir pada hari itu; hanya terisi bila ada >= 2 scan
+//     dengan menit berbeda (satu scan saja belum berarti pulang)
+//
+// Fingerprint worker tidak pernah menghapus memori mesin, jadi tiap tarikan
+// memuat ulang SELURUH log lama. Karena itu fungsi ini idempoten (scan yang
+// menitnya sama dengan In/Out yang tercatat = no-op) dan tidak bergantung
+// urutan kedatangan: memproses himpunan scan yang sama dalam urutan apa pun
+// selalu berakhir pada In = min, Out = max.
+//
+// Nilai balik kedua = true bila ada field yang berubah (perlu disimpan ke DB).
+func applyScanFirstLast(cur scanState, clock, machine string) (scanState, bool) {
+	next := cur
+
+	// Scan yang menitnya sama dengan In/Out adalah scan yang sama yang datang
+	// lagi pada tarikan berikutnya — tidak ada yang baru untuk dicatat.
+	if (cur.In != "" && clock == cur.In) || (cur.Out != "" && clock == cur.Out) {
+		return next, false
+	}
+
+	setIn := func(t, m string) {
+		next.In = t
+		next.InM = m
+		// In berubah -> derivasi ulang shift D/N dari scan paling awal supaya
+		// hasil akhir tidak tergantung urutan kedatangan scan. Kode roster
+		// (R, STB, dst) yang ditulis SyncAttendanceBoard tidak disentuh.
+		if next.Code == "" || next.Code == "D" || next.Code == "N" {
+			next.Code = deriveShiftCodeForClock(t)
+		}
+	}
+	setOut := func(t, m string) {
+		next.Out = t
+		next.OutM = m
+	}
+
+	switch {
+	case cur.In == "" && cur.Out == "":
+		// Belum ada scan sama sekali (baris baru, atau baris "belum" hasil
+		// sync papan absen dari roster): scan pertama menjadi In.
+		setIn(clock, machine)
+		next.St = "hadir"
+	case cur.In == "":
+		// Data lama: hanya Out yang terisi (mis. checkout manual tanpa
+		// checkin). Out lama + scan baru = dua scan berbeda; yang lebih awal
+		// menjadi In, yang lebih akhir menjadi Out.
+		if laterThan(cur.Out, clock) {
+			setIn(clock, machine)
+		} else {
+			setIn(cur.Out, cur.OutM)
+			setOut(clock, machine)
+		}
+		next.St = "hadir"
+	case cur.Out == "":
+		if laterThan(cur.In, clock) {
+			// Scan lebih awal dari In: In lama ternyata bukan scan pertama.
+			// In lama tetap tercatat sebagai scan paling akhir sejauh ini,
+			// jadi dipromosikan menjadi Out (sudah ada 2 scan berbeda).
+			setOut(cur.In, cur.InM)
+			setIn(clock, machine)
+		} else {
+			setOut(clock, machine)
+		}
+	default:
+		switch {
+		case laterThan(cur.In, clock):
+			setIn(clock, machine) // scan lebih awal dari In -> In baru
+		case laterThan(clock, cur.Out):
+			setOut(clock, machine) // scan lebih akhir dari Out -> Out baru
+		default:
+			// Scan di antara In dan Out: sudah terwakili oleh pasangan
+			// FIRST/LAST yang ada, tidak mengubah apa pun.
+			return next, false
+		}
+	}
+	return next, true
+}
+
+// RecordScanWithTimestamp mencatat satu scan fingerprint dengan semantik
+// FIRST/LAST per (nik, tanggal kalender scan): In = scan paling awal, Out =
+// scan paling akhir. Idempoten penuh — memutar ulang batch log yang sama
+// (worker tidak menghapus memori mesin) tidak mengubah apa pun. Logika
+// keputusan ada di applyScanFirstLast; fungsi ini hanya membungkus akses DB.
 func (r *AttendanceRepo) RecordScanWithTimestamp(nik, machine string, timestamp time.Time) (*model.AttendanceRow, error) {
 	dateStr := timestamp.Format("2006-01-02")
 	timeStr := timestamp.Format("15:04")
-	sc := deriveShiftCodeForTime(timestamp)
 
 	var row model.AttendanceRow
 	err := r.db.Where("employee_nik = ? AND attendance_date = ?", nik, dateStr).First(&row).Error
-	if err == gorm.ErrRecordNotFound {
+	switch {
+	case err == gorm.ErrRecordNotFound:
+		st, _ := applyScanFirstLast(scanState{}, timeStr, machine)
 		row = model.AttendanceRow{
 			NIK:  nik,
 			Date: dateStr,
-			Code: sc,
-			In:   timeStr,
-			InM:  machine,
-			St:   "hadir",
+			Code: st.Code,
+			In:   st.In,
+			InM:  st.InM,
+			Out:  st.Out,
+			OutM: st.OutM,
+			St:   st.St,
 		}
 		if err := r.db.Create(&row).Error; err != nil {
 			return nil, err
 		}
-	} else if err == nil {
-		if row.In == "" {
-			row.In = timeStr
-			row.InM = machine
-			row.St = "hadir"
-		} else {
-			row.Out = timeStr
-			row.OutM = machine
+	case err == nil:
+		st, changed := applyScanFirstLast(scanState{
+			Code: row.Code,
+			In:   row.In,
+			InM:  row.InM,
+			Out:  row.Out,
+			OutM: row.OutM,
+			St:   row.St,
+		}, timeStr, machine)
+		if !changed {
+			return &row, nil
 		}
+		row.Code = st.Code
+		row.In = st.In
+		row.InM = st.InM
+		row.Out = st.Out
+		row.OutM = st.OutM
+		row.St = st.St
 		if err := r.db.Save(&row).Error; err != nil {
 			return nil, err
 		}
-	} else {
+	default:
 		return nil, err
 	}
 
