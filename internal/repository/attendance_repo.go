@@ -90,32 +90,38 @@ func (r *AttendanceRepo) RecordCheckIn(nik, machine string) (*model.AttendanceRo
 	nowTime := time.Now().Format("15:04")
 	sc := deriveShiftCode()
 
-	var row model.AttendanceRow
-	err := r.db.Where("employee_nik = ? AND attendance_date = ?", nik, today).First(&row).Error
-	if err == gorm.ErrRecordNotFound {
-		row = model.AttendanceRow{
-			NIK:  nik,
-			Date: today,
-			Code: sc,
-			In:   nowTime,
-			InM:  machine,
-			St:   "hadir",
-		}
-		if err := r.db.Create(&row).Error; err != nil {
+	// Catatan balapan-insert: lihat RecordScanWithTimestamp.
+	for attempt := 0; ; attempt++ {
+		var row model.AttendanceRow
+		err := r.db.Where("employee_nik = ? AND attendance_date = ?", nik, today).First(&row).Error
+		if err == gorm.ErrRecordNotFound {
+			row = model.AttendanceRow{
+				NIK:  nik,
+				Date: today,
+				Code: sc,
+				In:   nowTime,
+				InM:  machine,
+				St:   "hadir",
+			}
+			if cerr := r.db.Create(&row).Error; cerr != nil {
+				if isUniqueViolationErr(cerr) && attempt == 0 {
+					continue
+				}
+				return nil, cerr
+			}
+		} else if err == nil {
+			row.In = nowTime
+			row.InM = machine
+			row.St = "hadir"
+			if err := r.db.Save(&row).Error; err != nil {
+				return nil, err
+			}
+		} else {
 			return nil, err
 		}
-	} else if err == nil {
-		row.In = nowTime
-		row.InM = machine
-		row.St = "hadir"
-		if err := r.db.Save(&row).Error; err != nil {
-			return nil, err
-		}
-	} else {
-		return nil, err
-	}
 
-	return &row, nil
+		return &row, nil
+	}
 }
 
 func (r *AttendanceRepo) RecordCheckOut(nik, machine string) (*model.AttendanceRow, error) {
@@ -123,31 +129,37 @@ func (r *AttendanceRepo) RecordCheckOut(nik, machine string) (*model.AttendanceR
 	nowTime := time.Now().Format("15:04")
 	shiftCode := deriveShiftCode()
 
-	var row model.AttendanceRow
-	err := r.db.Where("employee_nik = ? AND attendance_date = ?", nik, today).First(&row).Error
-	if err == gorm.ErrRecordNotFound {
-		row = model.AttendanceRow{
-			NIK:  nik,
-			Date: today,
-			Code: shiftCode,
-			Out:  nowTime,
-			OutM: machine,
-			St:   "hadir",
-		}
-		if err := r.db.Create(&row).Error; err != nil {
+	// Catatan balapan-insert: lihat RecordScanWithTimestamp.
+	for attempt := 0; ; attempt++ {
+		var row model.AttendanceRow
+		err := r.db.Where("employee_nik = ? AND attendance_date = ?", nik, today).First(&row).Error
+		if err == gorm.ErrRecordNotFound {
+			row = model.AttendanceRow{
+				NIK:  nik,
+				Date: today,
+				Code: shiftCode,
+				Out:  nowTime,
+				OutM: machine,
+				St:   "hadir",
+			}
+			if cerr := r.db.Create(&row).Error; cerr != nil {
+				if isUniqueViolationErr(cerr) && attempt == 0 {
+					continue
+				}
+				return nil, cerr
+			}
+		} else if err == nil {
+			row.Out = nowTime
+			row.OutM = machine
+			if err := r.db.Save(&row).Error; err != nil {
+				return nil, err
+			}
+		} else {
 			return nil, err
 		}
-	} else if err == nil {
-		row.Out = nowTime
-		row.OutM = machine
-		if err := r.db.Save(&row).Error; err != nil {
-			return nil, err
-		}
-	} else {
-		return nil, err
-	}
 
-	return &row, nil
+		return &row, nil
+	}
 }
 
 func deriveShiftCodeForTime(t time.Time) string {
@@ -269,54 +281,73 @@ func applyScanFirstLast(cur scanState, clock, machine string) (scanState, bool) 
 // scan paling akhir. Idempoten penuh — memutar ulang batch log yang sama
 // (worker tidak menghapus memori mesin) tidak mengubah apa pun. Logika
 // keputusan ada di applyScanFirstLast; fungsi ini hanya membungkus akses DB.
+// isUniqueViolationErr melaporkan insert yang gagal karena unique index
+// (employee_nik, attendance_date) — migrasi 000019. Artinya penulis lain
+// keburu membuat baris hari itu di antara First dan Create kita; pemanggil
+// harus mengulang lewat jalur update, bukan menganggapnya error sungguhan.
+// String sqlite ikut dicek karena test memakai AutoMigrate di sqlite.
+func isUniqueViolationErr(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "SQLSTATE 23505") ||
+		strings.Contains(msg, "UNIQUE constraint failed")
+}
+
 func (r *AttendanceRepo) RecordScanWithTimestamp(nik, machine string, timestamp time.Time) (*model.AttendanceRow, error) {
 	dateStr := timestamp.Format("2006-01-02")
 	timeStr := timestamp.Format("15:04")
 
-	var row model.AttendanceRow
-	err := r.db.Where("employee_nik = ? AND attendance_date = ?", nik, dateStr).First(&row).Error
-	switch {
-	case err == gorm.ErrRecordNotFound:
-		st, _ := applyScanFirstLast(scanState{}, timeStr, machine)
-		row = model.AttendanceRow{
-			NIK:  nik,
-			Date: dateStr,
-			Code: st.Code,
-			In:   st.In,
-			InM:  st.InM,
-			Out:  st.Out,
-			OutM: st.OutM,
-			St:   st.St,
-		}
-		if err := r.db.Create(&row).Error; err != nil {
+	// First→Create di bawah balapan dengan penulis lain kini gagal di unique
+	// index alih-alih menciptakan baris kembar. Kalah sekali → ulangi dari
+	// awal: barisnya kini ada, jadi percobaan kedua mengambil jalur update.
+	for attempt := 0; ; attempt++ {
+		var row model.AttendanceRow
+		err := r.db.Where("employee_nik = ? AND attendance_date = ?", nik, dateStr).First(&row).Error
+		switch {
+		case err == gorm.ErrRecordNotFound:
+			st, _ := applyScanFirstLast(scanState{}, timeStr, machine)
+			row = model.AttendanceRow{
+				NIK:  nik,
+				Date: dateStr,
+				Code: st.Code,
+				In:   st.In,
+				InM:  st.InM,
+				Out:  st.Out,
+				OutM: st.OutM,
+				St:   st.St,
+			}
+			if cerr := r.db.Create(&row).Error; cerr != nil {
+				if isUniqueViolationErr(cerr) && attempt == 0 {
+					continue
+				}
+				return nil, cerr
+			}
+		case err == nil:
+			st, changed := applyScanFirstLast(scanState{
+				Code: row.Code,
+				In:   row.In,
+				InM:  row.InM,
+				Out:  row.Out,
+				OutM: row.OutM,
+				St:   row.St,
+			}, timeStr, machine)
+			if !changed {
+				return &row, nil
+			}
+			row.Code = st.Code
+			row.In = st.In
+			row.InM = st.InM
+			row.Out = st.Out
+			row.OutM = st.OutM
+			row.St = st.St
+			if err := r.db.Save(&row).Error; err != nil {
+				return nil, err
+			}
+		default:
 			return nil, err
 		}
-	case err == nil:
-		st, changed := applyScanFirstLast(scanState{
-			Code: row.Code,
-			In:   row.In,
-			InM:  row.InM,
-			Out:  row.Out,
-			OutM: row.OutM,
-			St:   row.St,
-		}, timeStr, machine)
-		if !changed {
-			return &row, nil
-		}
-		row.Code = st.Code
-		row.In = st.In
-		row.InM = st.InM
-		row.Out = st.Out
-		row.OutM = st.OutM
-		row.St = st.St
-		if err := r.db.Save(&row).Error; err != nil {
-			return nil, err
-		}
-	default:
-		return nil, err
-	}
 
-	return &row, nil
+		return &row, nil
+	}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -404,17 +435,27 @@ func (r *AttendanceRepo) SyncAttendanceBoard(dateStr string) error {
 		return nil // no roster for this date — leave existing rows untouched
 	}
 
+	// Tag kolom WAJIB di sini: tanpa tag, GORM menebak nama kolom dari nama
+	// field (nik/in/in_m/...) yang tidak ada di attendance_logs, lalu diam-diam
+	// membuang semua nilai — lg selalu kosong, dan setiap karyawan ber-roster
+	// ditulis "belum" menimpa "hadir" hasil tarikan mesin fingerprint.
 	type logRow struct {
-		NIK  string
-		In   string
-		InM  string
-		Out  string
-		OutM string
-		St   string
+		NIK  string `gorm:"column:employee_nik"`
+		In   string `gorm:"column:check_in"`
+		InM  string `gorm:"column:check_in_machine"`
+		Out  string `gorm:"column:check_out"`
+		OutM string `gorm:"column:check_out_machine"`
+		St   string `gorm:"column:status"`
 	}
 	var logs []logRow
+	// Unique index (employee_nik, attendance_date) — migrasi 000019 — menjamin
+	// tidak ada baris kembar. ORDER BY ini dipertahankan sebagai lapis
+	// pengaman untuk DB yang belum termigrasi: baris ber-check_in dipindai
+	// terakhir dan memenangkan logMap, sehingga scan hadir tidak kalah oleh
+	// baris kosong kembarannya.
 	if err := r.db.Table("attendance_logs").
 		Where("attendance_date = ?", dateStr).
+		Order("(check_in IS NOT NULL AND check_in <> '') ASC, id ASC").
 		Scan(&logs).Error; err != nil {
 		return err
 	}
@@ -423,11 +464,23 @@ func (r *AttendanceRepo) SyncAttendanceBoard(dateStr string) error {
 		logMap[l.NIK] = l
 	}
 
+	// rows terurut roster_file_id DESC; tanpa dedup, iterasi TERAKHIR (berkas
+	// TERTUA) yang menang — kebalikan dari niat "the latest wins" di atas.
+	// Karyawan yang muncul di beberapa berkas roster hanya diproses sekali,
+	// memakai baris pertamanya (berkas terbaru).
+	seen := make(map[string]struct{}, len(rows))
 	for _, row := range rows {
+		if _, dup := seen[row.NIK]; dup {
+			continue
+		}
+		seen[row.NIK] = struct{}{}
+
 		lg, _ := logMap[row.NIK]
 		st := lg.St
 		if !isWorkingShift(row.Code) {
-			st = "off"
+			if st != "unfit" { // never downgrade an existing unfit
+				st = "off"
+			}
 		} else if st != "unfit" { // never downgrade an existing unfit
 			switch {
 			case lg.In == "":
@@ -473,7 +526,16 @@ func (r *AttendanceRepo) SyncAttendanceBoard(dateStr string) error {
 				OutM: lg.OutM,
 			}
 			if err := r.db.Create(&rec).Error; err != nil {
-				return err
+				if !isUniqueViolationErr(err) {
+					return err
+				}
+				// Kalah balapan create dengan sync serentak lain — barisnya
+				// kini ada, tulis status lewat UPDATE seperti jalur utama.
+				if uerr := r.db.Model(&model.AttendanceRow{}).
+					Where("employee_nik = ? AND attendance_date = ?", row.NIK, dateStr).
+					Updates(updates).Error; uerr != nil {
+					return uerr
+				}
 			}
 		}
 	}

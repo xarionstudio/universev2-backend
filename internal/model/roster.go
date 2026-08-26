@@ -49,7 +49,10 @@ func (RosterSchedule) TableName() string { return "roster_schedules" }
 type AttendanceRow struct {
 	ID   uint   `json:"-" gorm:"primaryKey;autoIncrement"`
 	Name string `json:"name" gorm:"-"`
-	NIK  string `json:"nik" gorm:"column:employee_nik"`
+	// uniqueIndex (nik, tanggal) — di Postgres dipasang migrasi 000019; tag di
+	// sini membuat AutoMigrate test (sqlite) memasang constraint yang sama,
+	// sehingga jalur tulis anti-balapan ikut teruji.
+	NIK  string `json:"nik" gorm:"column:employee_nik;uniqueIndex:uq_attendance_logs_nik_date"`
 	Dept string `json:"dept" gorm:"-"`
 	Code string `json:"code" gorm:"column:shift_code"`
 	In   string `json:"in" gorm:"column:check_in"`
@@ -57,7 +60,7 @@ type AttendanceRow struct {
 	Out  string `json:"out" gorm:"column:check_out"`
 	OutM string `json:"outM" gorm:"column:check_out_machine"`
 	St   string `json:"st" gorm:"column:status"`
-	Date string `json:"date,omitempty" gorm:"column:attendance_date"`
+	Date string `json:"date,omitempty" gorm:"column:attendance_date;uniqueIndex:uq_attendance_logs_nik_date"`
 }
 
 func (AttendanceRow) TableName() string { return "attendance_logs" }
