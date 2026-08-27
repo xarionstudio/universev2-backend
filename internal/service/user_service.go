@@ -37,8 +37,15 @@ func (s *UserService) CreateUser(req dto.CreateUserRequest) (*model.User, error)
 	if internalpkg.IsTrimmedEmpty(req.Name) {
 		return nil, fmt.Errorf("name is required")
 	}
-	if !internalpkg.IsValidEmail(req.Email) {
+	// Email opsional (divalidasi bila diisi); NIK WAJIB — ia identitas login,
+	// akun tanpa NIK tidak akan pernah bisa masuk.
+	email := strings.TrimSpace(req.Email)
+	if email != "" && !internalpkg.IsValidEmail(email) {
 		return nil, fmt.Errorf("invalid email format")
+	}
+	nik := strings.TrimSpace(req.NIK)
+	if !internalpkg.IsValidNIK(nik) {
+		return nil, fmt.Errorf("NIK must be exactly 9 digits")
 	}
 	if len(req.Roles) == 0 {
 		return nil, fmt.Errorf("at least one role is required")
@@ -46,20 +53,20 @@ func (s *UserService) CreateUser(req dto.CreateUserRequest) (*model.User, error)
 	if len(req.Password) < 8 {
 		return nil, fmt.Errorf("password must be at least 8 characters")
 	}
-	if req.NIK != "" && !internalpkg.IsValidNIK(req.NIK) {
-		return nil, fmt.Errorf("NIK must be exactly 9 digits")
-	}
-	if s.userRepo.ExistsByEmail(req.Email) {
+	if email != "" && s.userRepo.ExistsByEmail(email) {
 		return nil, fmt.Errorf("email is already in use")
+	}
+	if s.userRepo.ExistsByNIK(nik) {
+		return nil, fmt.Errorf("NIK is already in use")
 	}
 
 	salt := internalpkg.GenerateSalt()
 	hash := internalpkg.HashPasswordFE(req.Password, salt)
 	now := time.Now()
 
-	nikPtr := req.NIK
+	nikPtr := nik
 	user := &model.User{
-		Email:        req.Email,
+		Email:        email,
 		Name:         req.Name,
 		NIK:          &nikPtr,
 		PasswordHash: hash,
@@ -101,24 +108,35 @@ func (s *UserService) UpdateUser(id string, req dto.UpdateUserRequest) error {
 	if internalpkg.IsTrimmedEmpty(req.Name) {
 		return fmt.Errorf("name is required")
 	}
-	if !internalpkg.IsValidEmail(req.Email) {
+	email := strings.TrimSpace(req.Email)
+	if email != "" && !internalpkg.IsValidEmail(email) {
 		return fmt.Errorf("invalid email format")
 	}
-	if other, gerr := s.userRepo.GetByEmail(req.Email); gerr == nil && other != nil && other.ID != uint(uid) {
-		return fmt.Errorf("email is already in use")
+	if email != "" {
+		if other, gerr := s.userRepo.GetByEmail(email); gerr == nil && other != nil && other.ID != uint(uid) {
+			return fmt.Errorf("email is already in use")
+		}
 	}
 	if len(req.Roles) == 0 {
 		return fmt.Errorf("at least one role is required")
 	}
 
-	if req.NIK != "" && !internalpkg.IsValidNIK(req.NIK) {
-		return fmt.Errorf("NIK must be exactly 9 digits")
+	// NIK kosong = pertahankan yang lama; bila diisi harus valid dan belum
+	// dipakai akun lain (ia identitas login).
+	nik := strings.TrimSpace(req.NIK)
+	if nik != "" {
+		if !internalpkg.IsValidNIK(nik) {
+			return fmt.Errorf("NIK must be exactly 9 digits")
+		}
+		if other, gerr := s.userRepo.GetByNIK(nik); gerr == nil && other != nil && other.ID != uint(uid) {
+			return fmt.Errorf("NIK is already in use")
+		}
 	}
 
 	existing.Name = req.Name
-	existing.Email = req.Email
-	if req.NIK != "" {
-		existing.NIK = &req.NIK
+	existing.Email = email
+	if nik != "" {
+		existing.NIK = &nik
 	}
 	existing.Roles = req.Roles
 
@@ -213,14 +231,27 @@ func (s *UserService) ImportUsersFromExcel(data []byte) (imported int, skipped i
 	}
 
 	for _, r := range rows {
-		if !internalpkg.IsValidEmail(r.Email) {
+		// NIK adalah identitas login — wajib dan unik; email opsional.
+		nikVal := strings.TrimSpace(r.NIK)
+		if !internalpkg.IsValidNIK(nikVal) {
 			skipped++
-			rowErrors = append(rowErrors, fmt.Sprintf("Email %q: invalid email format", r.Email))
+			rowErrors = append(rowErrors, fmt.Sprintf("NIK %q (%s): NIK must be exactly 9 digits", nikVal, r.Name))
 			continue
 		}
-		if s.userRepo.ExistsByEmail(r.Email) {
+		if s.userRepo.ExistsByNIK(nikVal) {
 			skipped++
-			rowErrors = append(rowErrors, fmt.Sprintf("Email %q: already registered", r.Email))
+			rowErrors = append(rowErrors, fmt.Sprintf("NIK %q: already registered", nikVal))
+			continue
+		}
+		email := strings.TrimSpace(r.Email)
+		if email != "" && !internalpkg.IsValidEmail(email) {
+			skipped++
+			rowErrors = append(rowErrors, fmt.Sprintf("Email %q: invalid email format", email))
+			continue
+		}
+		if email != "" && s.userRepo.ExistsByEmail(email) {
+			skipped++
+			rowErrors = append(rowErrors, fmt.Sprintf("Email %q: already registered", email))
 			continue
 		}
 
@@ -229,18 +260,14 @@ func (s *UserService) ImportUsersFromExcel(data []byte) (imported int, skipped i
 			defaultRole = r.Role
 		}
 
-		nikVal := r.NIK
-		var nikPtr *string
-		if nikVal != "" {
-			nikPtr = &nikVal
-		}
+		nikPtr := &nikVal
 
 		salt := internalpkg.GenerateSalt()
 		hash := internalpkg.HashPasswordFE("Password123!", salt) // Default initial password
 		now := time.Now()
 
 		u := &model.User{
-			Email:        r.Email,
+			Email:        email,
 			Name:         r.Name,
 			NIK:          nikPtr,
 			PasswordHash: hash,
@@ -255,7 +282,7 @@ func (s *UserService) ImportUsersFromExcel(data []byte) (imported int, skipped i
 			imported++
 		} else {
 			skipped++
-			rowErrors = append(rowErrors, fmt.Sprintf("Email %q: %v", r.Email, err))
+			rowErrors = append(rowErrors, fmt.Sprintf("NIK %q: %v", nikVal, err))
 		}
 	}
 
@@ -293,7 +320,9 @@ func (s *ProfileService) UpdateProfile(userID string, req dto.UpdateProfileReque
 	if internalpkg.IsTrimmedEmpty(req.Name) {
 		return fmt.Errorf("name is required")
 	}
-	if !internalpkg.IsValidEmail(req.Email) {
+	// Email opsional — boleh dikosongkan; divalidasi hanya bila diisi.
+	email := strings.TrimSpace(req.Email)
+	if email != "" && !internalpkg.IsValidEmail(email) {
 		return fmt.Errorf("invalid email format")
 	}
 
@@ -303,13 +332,15 @@ func (s *ProfileService) UpdateProfile(userID string, req dto.UpdateProfileReque
 			return fmt.Errorf("invalid user ID")
 		}
 		// Email tidak boleh dipakai akun lain
-		if other, err := s.userRepo.GetByEmail(req.Email); err == nil && other != nil && other.ID != uint(uid) {
-			return fmt.Errorf("email is already in use")
+		if email != "" {
+			if other, err := s.userRepo.GetByEmail(email); err == nil && other != nil && other.ID != uint(uid) {
+				return fmt.Errorf("email is already in use")
+			}
 		}
 		user, err := s.userRepo.GetByID(uint(uid))
 		if err == nil && user != nil {
 			user.Name = req.Name
-			user.Email = req.Email
+			user.Email = email
 			return s.userRepo.Update(uint(uid), user)
 		}
 	}

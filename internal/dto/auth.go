@@ -1,12 +1,14 @@
 package dto
 
-// LoginRequest represents the login payload
+// LoginRequest represents the login payload. Identitas akun adalah NIK
+// (9 digit) — bukan email lagi; email kini hanya data kontak opsional.
 type LoginRequest struct {
-	Email    string `json:"email"`
+	NIK      string `json:"nik"`
 	Password string `json:"password"`
 }
 
-// RegisterRequest represents the registration payload
+// RegisterRequest represents the registration payload. Email opsional:
+// boleh kosong, dan bila diisi harus berformat valid serta belum dipakai.
 type RegisterRequest struct {
 	Name     string `json:"name"`
 	NIK      string `json:"nik"`

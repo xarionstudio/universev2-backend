@@ -4,9 +4,13 @@ import "time"
 
 type User struct {
 	ID                uint       `json:"id" gorm:"column:id;primaryKey;autoIncrement"`
-	Email             string     `json:"email" gorm:"column:email;uniqueIndex"`
+	// Identitas login adalah NIK (unique — di Postgres lewat migrasi 000020,
+	// di sqlite test lewat tag ini). Email opsional: boleh kosong, unik hanya
+	// bila terisi (unique parsial di migrasi; tidak ditag di sini supaya
+	// AutoMigrate test tidak menolak dua akun tanpa email).
+	Email             string     `json:"email" gorm:"column:email"`
 	Name              string     `json:"kar" gorm:"column:name"`
-	NIK               *string    `json:"nik" gorm:"column:nik"`
+	NIK               *string    `json:"nik" gorm:"column:nik;uniqueIndex:uq_users_nik"`
 	PasswordHash      string     `json:"-" gorm:"column:password_hash"`
 	PasswordSalt      string     `json:"-" gorm:"column:password_salt"`
 	IsActive          bool       `json:"on" gorm:"column:is_active"`

@@ -213,7 +213,7 @@ func setupTestApp() (*fiber.App, string) {
 
 	// Obtain JWT Token for protected endpoints
 	loginReq := map[string]string{
-		"email":    "angel@unggul.co.id",
+		"nik":      "503264133",
 		"password": "admin123",
 	}
 	body, _ := json.Marshal(loginReq)

@@ -31,11 +31,11 @@ func (h *AuthHandler) Login(c fiber.Ctx) error {
 		msg := err.Error()
 		switch msg {
 		case "invalid credentials":
-			return response.Error(c, fiber.StatusUnauthorized, "Email or password is incorrect")
+			return response.Error(c, fiber.StatusUnauthorized, "NIK or password is incorrect")
 		case "account is inactive":
 			return response.Error(c, fiber.StatusForbidden, "Account is inactive")
-		case "invalid email format":
-			return sendValidationError(c, "email", "Invalid email format")
+		case "invalid nik format":
+			return sendValidationError(c, "nik", "NIK must be exactly 9 digits")
 		default:
 			return response.Error(c, fiber.StatusBadRequest, msg)
 		}
@@ -67,14 +67,14 @@ func (h *AuthHandler) Register(c fiber.Ctx) error {
 	if err != nil {
 		msg := err.Error()
 		switch msg {
+		case "NIK is already registered":
+			return response.Error(c, fiber.StatusConflict, "NIK is already registered")
 		case "email is already registered":
 			return response.Error(c, fiber.StatusConflict, "Email is already registered")
 		case "NIK must be exactly 9 digits":
 			return sendValidationError(c, "nik", "NIK must be exactly 9 digits")
 		case "invalid email format":
 			return sendValidationError(c, "email", "Invalid email format")
-		case "email must use the " + service.RegisterEmailDomain + " domain":
-			return sendValidationError(c, "email", "Email must use the "+service.RegisterEmailDomain+" domain")
 		case "password must be at least 8 characters and contain both letters and numbers":
 			return sendValidationError(c, "password", "Password must be at least 8 characters and contain both letters and numbers")
 		case "password must not exceed 72 characters":

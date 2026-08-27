@@ -21,7 +21,7 @@ var (
 	ErrTimeout      = errors.New("The request timed out. Please try again")
 
 	// ── auth ──────────────────────────────────────────────────
-	ErrInvalidCredentials = errors.New("Email or password is incorrect")
+	ErrInvalidCredentials = errors.New("NIK or password is incorrect")
 	ErrAccountInactive    = errors.New("Your account is inactive. Please contact administrator")
 	ErrEmailRegistered    = errors.New("This email is already registered")
 	ErrNIKRegistered      = errors.New("This NIK is already registered")

@@ -54,6 +54,8 @@ func (h *UserHandler) CreateUser(c fiber.Ctx) error {
 			return sendValidationError(c, "nik", msg)
 		case "email is already in use":
 			return response.Error(c, fiber.StatusConflict, "Email is already in use")
+		case "NIK is already in use":
+			return response.Error(c, fiber.StatusConflict, "NIK is already in use")
 		default:
 			return response.Error(c, fiber.StatusInternalServerError, msg)
 		}
@@ -83,6 +85,8 @@ func (h *UserHandler) UpdateUser(c fiber.Ctx) error {
 			return sendValidationError(c, "roles", "At least one role is required")
 		case "NIK must be exactly 9 digits":
 			return sendValidationError(c, "nik", msg)
+		case "NIK is already in use":
+			return response.Error(c, fiber.StatusConflict, "NIK is already in use")
 		default:
 			return response.Error(c, fiber.StatusInternalServerError, msg)
 		}

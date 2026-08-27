@@ -13,12 +13,12 @@ import (
 	"universev/internal/repository"
 )
 
-// RegisterEmailDomain locks self-registration to the company email domain.
-// Keep in sync with EMAIL_DOMAIN on the frontend register page; existing
-// accounts on other domains are unaffected (login does not check this).
-const RegisterEmailDomain = "@universe.com"
-
-// AuthService handles authentication business logic
+// AuthService handles authentication business logic.
+//
+// Identitas akun adalah NIK (9 digit): login dan pendaftaran memakai NIK,
+// email tinggal data kontak opsional. Kunci domain email perusahaan yang
+// dulu ada di sini ikut dilepas — tanpa verifikasi email ia tidak pernah
+// menjadi pagar sungguhan, dan email kini boleh kosong.
 type AuthService struct {
 	cfg         *config.Config
 	userRepo    *repository.UserRepo
@@ -55,14 +55,15 @@ func (s *AuthService) Login(req dto.LoginRequest) (*LoginResult, error) {
 		return nil, fmt.Errorf("user repository unavailable")
 	}
 
-	if internalpkg.IsTrimmedEmpty(req.Email) || req.Password == "" {
-		return nil, fmt.Errorf("email and password are required")
+	nik := strings.TrimSpace(req.NIK)
+	if nik == "" || req.Password == "" {
+		return nil, fmt.Errorf("nik and password are required")
 	}
-	if !internalpkg.IsValidEmail(req.Email) {
-		return nil, fmt.Errorf("invalid email format")
+	if !internalpkg.IsValidNIK(nik) {
+		return nil, fmt.Errorf("invalid nik format")
 	}
 
-	user, err := s.userRepo.GetByEmail(req.Email)
+	user, err := s.userRepo.GetByNIK(nik)
 	if err != nil || user == nil {
 		return nil, fmt.Errorf("invalid credentials")
 	}
@@ -123,11 +124,10 @@ func (s *AuthService) Register(req dto.RegisterRequest) (*RegisterResult, error)
 	if internalpkg.IsTrimmedEmpty(req.Pos) {
 		return nil, fmt.Errorf("position is required")
 	}
-	if !internalpkg.IsValidEmail(req.Email) {
+	// Email opsional — divalidasi hanya bila diisi.
+	email := strings.TrimSpace(req.Email)
+	if email != "" && !internalpkg.IsValidEmail(email) {
 		return nil, fmt.Errorf("invalid email format")
-	}
-	if !strings.HasSuffix(strings.ToLower(strings.TrimSpace(req.Email)), RegisterEmailDomain) {
-		return nil, fmt.Errorf("email must use the " + RegisterEmailDomain + " domain")
 	}
 	if !internalpkg.IsPasswordStrong(req.Password) {
 		return nil, fmt.Errorf("password must be at least 8 characters and contain both letters and numbers")
@@ -144,11 +144,12 @@ func (s *AuthService) Register(req dto.RegisterRequest) (*RegisterResult, error)
 		return nil, fmt.Errorf("NIK must not exceed 9 characters")
 	}
 
-	if s.userRepo.ExistsByEmail(req.Email) {
+	if email != "" && s.userRepo.ExistsByEmail(email) {
 		return nil, fmt.Errorf("email is already registered")
 	}
 
-	if s.userRepo.ExistsByNIK(req.NIK) {
+	nik := strings.TrimSpace(req.NIK)
+	if s.userRepo.ExistsByNIK(nik) {
 		return nil, fmt.Errorf("NIK is already registered")
 	}
 
@@ -156,9 +157,9 @@ func (s *AuthService) Register(req dto.RegisterRequest) (*RegisterResult, error)
 	hash := internalpkg.HashPasswordFE(req.Password, salt)
 	now := time.Now()
 
-	nikPtr := req.NIK
+	nikPtr := nik
 	user := &model.User{
-		Email:        req.Email,
+		Email:        email,
 		Name:         req.Name,
 		NIK:          &nikPtr,
 		PasswordHash: hash,

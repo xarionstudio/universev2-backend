@@ -12,7 +12,7 @@ func TestAuthEndpoints(t *testing.T) {
 	app, token := setupTestApp()
 
 	t.Run("POST /api/auth/login", func(t *testing.T) {
-		body, _ := json.Marshal(map[string]string{"email": "angel@unggul.co.id", "password": "admin123"})
+		body, _ := json.Marshal(map[string]string{"nik": "503264133", "password": "admin123"})
 		req := httptest.NewRequest("POST", "/api/auth/login", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		resp, _ := app.Test(req)
@@ -22,8 +22,8 @@ func TestAuthEndpoints(t *testing.T) {
 	})
 
 	t.Run("POST /api/auth/register", func(t *testing.T) {
+		// Tanpa email — identitas akun adalah NIK, email opsional.
 		body, _ := json.Marshal(map[string]string{
-			"email":    "newuser@unggul.co.id",
 			"name":     "New User",
 			"nik":      "503264111",
 			"password": "password1",

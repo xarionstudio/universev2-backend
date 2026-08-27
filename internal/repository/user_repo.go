@@ -49,11 +49,38 @@ func (r *UserRepo) GetByID(id uint) (*model.User, error) {
 	return &user, nil
 }
 
+// GetByEmail case-insensitive — selaras dengan ExistsByEmail dan unique index
+// parsial LOWER(email) (migrasi 000020); tanpa ini cek kembar di jalur update
+// lolos untuk "Budi@x" vs "budi@x" lalu gagal di DB sebagai 500, bukan 409.
 func (r *UserRepo) GetByEmail(email string) (*model.User, error) {
 	var user model.User
-	if err := r.db.Where("email = ?", email).First(&user).Error; err != nil {
+	if err := r.db.Where("LOWER(email) = LOWER(?)", email).First(&user).Error; err != nil {
 		return nil, err
 	}
+	var urs []model.UserRole
+	r.db.Where("user_id = ?", user.ID).Find(&urs)
+	for _, ur := range urs {
+		user.Roles = append(user.Roles, fmt.Sprintf("%d", ur.RoleID))
+	}
+	return &user, nil
+}
+
+// GetByNIK mencari akun lewat NIK — identitas login. Unique index
+// uq_users_nik (migrasi 000020) menjamin paling banyak satu baris; bila DB
+// belum termigrasi dan NIK-nya kembar, kembalikan error alih-alih diam-diam
+// memilih salah satu akun.
+func (r *UserRepo) GetByNIK(nik string) (*model.User, error) {
+	var users []model.User
+	if err := r.db.Where("nik = ?", nik).Order("id ASC").Limit(2).Find(&users).Error; err != nil {
+		return nil, err
+	}
+	if len(users) == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	if len(users) > 1 {
+		return nil, fmt.Errorf("nik %s is ambiguous: more than one account", nik)
+	}
+	user := users[0]
 	var urs []model.UserRole
 	r.db.Where("user_id = ?", user.ID).Find(&urs)
 	for _, ur := range urs {
@@ -77,6 +104,12 @@ func (r *UserRepo) Update(id uint, user *model.User) error {
 	if err := r.db.Model(&model.User{}).Where("id = ?", id).Updates(user).Error; err != nil {
 		return err
 	}
+	// Email boleh dikosongkan (identitas akun = NIK). Updates(struct) melewati
+	// nilai kosong, jadi kolom email ditulis eksplisit agar pengosongan
+	// benar-benar tersimpan.
+	if err := r.db.Model(&model.User{}).Where("id = ?", id).Update("email", user.Email).Error; err != nil {
+		return err
+	}
 	r.db.Where("user_id = ?", id).Delete(&model.UserRole{})
 	for _, roleIDStr := range user.Roles {
 		roleID, _ := strconv.ParseUint(roleIDStr, 10, 64)
@@ -94,6 +127,17 @@ func (r *UserRepo) ExistsByEmail(email string) bool {
 	var count int64
 	r.db.Model(&model.User{}).Where("LOWER(email) = LOWER(?)", email).Count(&count)
 	return count > 0
+}
+
+// ListWithoutNIK mengembalikan akun aktif yang tidak punya NIK — sejak
+// identitas login adalah NIK, akun-akun ini TIDAK BISA masuk sampai diberi
+// NIK lewat menu Users. Dipakai server saat start untuk memberi peringatan
+// di log, karena migrasi SQL tidak bisa bersuara.
+func (r *UserRepo) ListWithoutNIK() ([]model.User, error) {
+	var users []model.User
+	err := r.db.Where("(nik IS NULL OR nik = '') AND is_active = ?", true).
+		Order("id ASC").Find(&users).Error
+	return users, err
 }
 
 func (r *UserRepo) ExistsByNIK(nik string) bool {

@@ -889,9 +889,11 @@ func ParseUserExcel(data []byte) ([]UserImportRow, error) {
 			uRow.Role = strings.TrimSpace(row[3])
 		}
 
-		if uRow.Email != "" {
-			userRows = append(userRows, uRow)
-		}
+		// NIK kini identitas akun. SEMUA baris bernama diikutkan — termasuk
+		// yang NIK dan emailnya kosong — supaya service yang memutuskan dan
+		// MELAPORKAN baris tidak valid; membuangnya di sini membuat admin
+		// mengira semua karyawan di berkas berhasil dibuat.
+		userRows = append(userRows, uRow)
 	}
 
 	return userRows, nil

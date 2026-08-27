@@ -45,6 +45,15 @@ func main() {
 		if err := database.RunMigrations(db, migrationsDir); err != nil {
 			log.Printf("[Warning] Migration failed: %v", err)
 		}
+
+		// Identitas login = NIK: akun aktif tanpa NIK tidak bisa masuk sama
+		// sekali. Sebutkan di log supaya operator tahu harus memberi NIK lewat
+		// menu Users — migrasi SQL tidak punya cara memberi tahu.
+		if orphans, err := repository.NewUserRepo(db).ListWithoutNIK(); err == nil && len(orphans) > 0 {
+			for _, u := range orphans {
+				log.Printf("[Warning] Akun aktif tanpa NIK (tidak bisa login sampai diberi NIK di menu Users): id=%d name=%q email=%q", u.ID, u.Name, u.Email)
+			}
+		}
 	}
 
 	app := fiber.New(fiber.Config{
