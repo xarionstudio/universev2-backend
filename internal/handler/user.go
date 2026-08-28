@@ -50,7 +50,7 @@ func (h *UserHandler) CreateUser(c fiber.Ctx) error {
 			return sendValidationError(c, "roles", "At least one role is required")
 		case "password must be at least 8 characters":
 			return sendValidationError(c, "password", msg)
-		case "NIK must be exactly 9 digits":
+		case "NIK must contain digits only":
 			return sendValidationError(c, "nik", msg)
 		case "email is already in use":
 			return response.Error(c, fiber.StatusConflict, "Email is already in use")
@@ -83,7 +83,7 @@ func (h *UserHandler) UpdateUser(c fiber.Ctx) error {
 			return response.Error(c, fiber.StatusConflict, "Email is already in use")
 		case "at least one role is required":
 			return sendValidationError(c, "roles", "At least one role is required")
-		case "NIK must be exactly 9 digits":
+		case "NIK must contain digits only":
 			return sendValidationError(c, "nik", msg)
 		case "NIK is already in use":
 			return response.Error(c, fiber.StatusConflict, "NIK is already in use")

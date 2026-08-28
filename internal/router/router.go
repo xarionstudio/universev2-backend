@@ -39,7 +39,7 @@ func SetupRoutes(app *fiber.App, cfg *config.Config, db *gorm.DB, fpWorker *work
 
 	// Initialize Handlers
 	authH := handler.NewAuthHandler(cfg, userRepo, roleRepo, settingsRepo)
-	empH := handler.NewEmployeeHandler(empRepo, cfg.UploadDir)
+	empH := handler.NewEmployeeHandler(empRepo, settingsRepo, cfg.UploadDir)
 	ftwH := handler.NewFitworkHandler(ftwRepo, settingsRepo)
 	rosterH := handler.NewRosterHandler(rosterRepo, attRepo, cfg.UploadDir)
 	attH := handler.NewAttendanceHandler(attRepo, fpRepo)
@@ -83,6 +83,11 @@ func SetupRoutes(app *fiber.App, cfg *config.Config, db *gorm.DB, fpWorker *work
 	empGroup := protected.Group("/employees", rbac.RequirePermission("employees", "view"))
 	empGroup.Get("/", empH.GetEmployees)
 	empGroup.Get("/export", empH.ExportEmployees)
+	// Pending Registrasi — DAFTARKAN SEBELUM "/:nik": Fiber mencocokkan
+	// sesuai urutan, jadi tanpa ini GET /employees/pending tertelan ":nik".
+	empGroup.Get("/pending", empH.GetPendingRegistrations)
+	empGroup.Put("/pending/:id", rbac.RequirePermission("employees", "manage"), empH.UpdatePendingRegistration)
+	empGroup.Delete("/pending/:id", rbac.RequirePermission("employees", "manage"), empH.DeletePendingRegistration)
 	empGroup.Get("/:nik", empH.GetEmployeeByNIK)
 	empGroup.Post("/", rbac.RequirePermission("employees", "manage"), empH.CreateEmployee)
 	empGroup.Post("/import", rbac.RequirePermission("employees", "manage"), empH.ImportEmployees)
@@ -149,6 +154,7 @@ func SetupRoutes(app *fiber.App, cfg *config.Config, db *gorm.DB, fpWorker *work
 
 	// Unit DB inside Assets
 	protected.Get("/units/db", rbac.RequirePermission("asset", "view"), fleetH.GetUnitDB)
+	protected.Get("/units/db/export", rbac.RequirePermission("asset", "view"), fleetH.ExportUnitDB)
 	protected.Post("/units/db", rbac.RequirePermission("asset", "manage"), fleetH.CreateUnitDB)
 	protected.Post("/units/db/import", rbac.RequirePermission("asset", "manage"), fleetH.ImportUnitDB)
 	protected.Put("/units/db", rbac.RequirePermission("asset", "manage"), fleetH.UpdateUnitDB)

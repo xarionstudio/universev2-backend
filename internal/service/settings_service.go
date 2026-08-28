@@ -191,6 +191,9 @@ func (s *SettingsService) CreateAuthOption(o *model.AuthFormOption) error {
 	if internalpkg.IsTrimmedEmpty(o.Name) {
 		return fmt.Errorf("option name is required")
 	}
+	// Nama opsi dikunci HURUF KAPITAL — satu aturan dengan nama/posisi/dept
+	// karyawan, dan menjaga unique(kind,name) dari kembar beda kapitalisasi.
+	o.Name = internalpkg.UpperTrim(o.Name)
 	// Kolom name VARCHAR(100) — lihat catatan di CreateAuthSlide.
 	if len([]rune(o.Name)) > 100 {
 		return fmt.Errorf("option name is too long (max 100 characters)")
@@ -205,6 +208,7 @@ func (s *SettingsService) UpdateAuthOption(id string, o *model.AuthFormOption) e
 	if internalpkg.IsTrimmedEmpty(o.Name) {
 		return fmt.Errorf("option name is required")
 	}
+	o.Name = internalpkg.UpperTrim(o.Name)
 	if len([]rune(o.Name)) > 100 {
 		return fmt.Errorf("option name is too long (max 100 characters)")
 	}

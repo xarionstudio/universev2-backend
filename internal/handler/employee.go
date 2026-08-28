@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,9 +25,9 @@ type EmployeeHandler struct {
 	uploadDir string
 }
 
-func NewEmployeeHandler(repo *repository.EmployeeRepo, uploadDir string) *EmployeeHandler {
+func NewEmployeeHandler(repo *repository.EmployeeRepo, settingsRepo *repository.SettingsRepo, uploadDir string) *EmployeeHandler {
 	return &EmployeeHandler{
-		empSvc:    service.NewEmployeeService(repo),
+		empSvc:    service.NewEmployeeService(repo, settingsRepo),
 		uploadDir: uploadDir,
 	}
 }
@@ -55,7 +56,7 @@ func (h *EmployeeHandler) GetEmployeeByNIK(c fiber.Ctx) error {
 	emp, err := h.empSvc.GetEmployeeByNIK(nik)
 	if err != nil {
 		msg := err.Error()
-		if msg == "NIK must be exactly 9 digits" {
+		if msg == "NIK must contain digits only" {
 			return sendValidationError(c, "nik", msg)
 		}
 		return response.Error(c, fiber.StatusNotFound, "Employee not found")
@@ -73,7 +74,7 @@ func (h *EmployeeHandler) CreateEmployee(c fiber.Ctx) error {
 	if err != nil {
 		msg := err.Error()
 		switch msg {
-		case "NIK must be exactly 9 digits":
+		case "NIK must contain digits only":
 			return sendValidationError(c, "nik", msg)
 		case "name is required":
 			return sendValidationError(c, "name", "Name is required")
@@ -97,7 +98,7 @@ func (h *EmployeeHandler) UpdateEmployee(c fiber.Ctx) error {
 	if err := h.empSvc.UpdateEmployee(nik, req); err != nil {
 		msg := err.Error()
 		switch msg {
-		case "NIK must be exactly 9 digits":
+		case "NIK must contain digits only":
 			return sendValidationError(c, "nik", msg)
 		case "name is required":
 			return sendValidationError(c, "name", "Name is required")
@@ -114,7 +115,7 @@ func (h *EmployeeHandler) DeleteEmployee(c fiber.Ctx) error {
 	nik := c.Params("nik")
 	if err := h.empSvc.DeleteEmployee(nik); err != nil {
 		msg := err.Error()
-		if msg == "NIK must be exactly 9 digits" {
+		if msg == "NIK must contain digits only" {
 			return sendValidationError(c, "nik", msg)
 		}
 		return response.Error(c, fiber.StatusNotFound, "Employee not found")
@@ -149,7 +150,7 @@ func (h *EmployeeHandler) UpdateCompetencies(c fiber.Ctx) error {
 
 	if err := h.empSvc.UpdateCompetencies(nik, body.Competencies); err != nil {
 		msg := err.Error()
-		if msg == "NIK must be exactly 9 digits" {
+		if msg == "NIK must contain digits only" {
 			return sendValidationError(c, "nik", msg)
 		}
 		return response.Error(c, fiber.StatusInternalServerError, "Failed to update competencies: "+err.Error())
@@ -160,7 +161,7 @@ func (h *EmployeeHandler) UpdateCompetencies(c fiber.Ctx) error {
 func (h *EmployeeHandler) UploadPhoto(c fiber.Ctx) error {
 	nik := c.Params("nik")
 	if !isValidNIK(nik) {
-		return sendValidationError(c, "nik", "NIK must be exactly 9 digits")
+		return sendValidationError(c, "nik", "NIK must contain digits only")
 	}
 
 	file, err := c.FormFile("photo")
@@ -254,6 +255,77 @@ func (h *EmployeeHandler) ImportEmployees(c fiber.Ctx) error {
 		"skipped":  skipped,
 		"errors":   rowErrors,
 	})
+}
+
+// GetPendingRegistrations godoc
+// GET /api/employees/pending — baris impor yang ditahan (departemen tak dikenal)
+func (h *EmployeeHandler) GetPendingRegistrations(c fiber.Ctx) error {
+	rows, err := h.empSvc.ListPendingRegistrations()
+	if err != nil {
+		return response.Error(c, fiber.StatusInternalServerError, "Failed to fetch pending registrations: "+err.Error())
+	}
+	return response.Success(c, fiber.StatusOK, "Success fetch pending registrations", rows)
+}
+
+// UpdatePendingRegistration godoc
+// PUT /api/employees/pending/:id — perbaiki entri pending; bila departemen
+// barunya dikenal sistem, entri langsung diimpor menjadi karyawan.
+func (h *EmployeeHandler) UpdatePendingRegistration(c fiber.Ctx) error {
+	id, err := strconv.ParseUint(c.Params("id"), 10, 32)
+	if err != nil {
+		return sendValidationError(c, "id", "Invalid pending registration ID")
+	}
+
+	var req struct {
+		NIK  string `json:"nik"`
+		Name string `json:"name"`
+		Dept string `json:"dept"`
+		Pos  string `json:"pos"`
+	}
+	if err := c.Bind().JSON(&req); err != nil {
+		return response.Error(c, fiber.StatusBadRequest, "Invalid request body")
+	}
+
+	resolved, entry, err := h.empSvc.ResolvePendingRegistration(uint(id), req.NIK, req.Name, req.Dept, req.Pos)
+	if err != nil {
+		msg := err.Error()
+		switch msg {
+		case "pending registration not found":
+			return response.Error(c, fiber.StatusNotFound, "Pending registration not found")
+		case "NIK must contain digits only":
+			return sendValidationError(c, "nik", msg)
+		case "name is required":
+			return sendValidationError(c, "name", "Name is required")
+		case "NIK is already registered as an employee":
+			return response.Error(c, fiber.StatusConflict, msg)
+		case "NIK is already pending on another entry":
+			return response.Error(c, fiber.StatusConflict, msg)
+		default:
+			return response.Error(c, fiber.StatusInternalServerError, msg)
+		}
+	}
+
+	msg := "Pending registration updated (still pending)"
+	if resolved {
+		msg = "Pending registration resolved — employee created"
+	}
+	return response.Success(c, fiber.StatusOK, msg, fiber.Map{
+		"resolved": resolved,
+		"entry":    entry,
+	})
+}
+
+// DeletePendingRegistration godoc
+// DELETE /api/employees/pending/:id
+func (h *EmployeeHandler) DeletePendingRegistration(c fiber.Ctx) error {
+	id, err := strconv.ParseUint(c.Params("id"), 10, 32)
+	if err != nil {
+		return sendValidationError(c, "id", "Invalid pending registration ID")
+	}
+	if err := h.empSvc.DeletePendingRegistration(uint(id)); err != nil {
+		return response.Error(c, fiber.StatusInternalServerError, "Failed to delete pending registration: "+err.Error())
+	}
+	return response.Success(c, fiber.StatusOK, "Pending registration deleted", nil)
 }
 
 // ExportEmployees godoc

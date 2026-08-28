@@ -30,12 +30,12 @@ var (
 	ErrPasswordWeak       = errors.New("Password must be at least 8 characters and contain both letters and numbers")
 	ErrPasswordTooLong    = errors.New("Password must not exceed 72 characters")
 	ErrNameTooLong        = errors.New("Name must not exceed 100 characters")
-	ErrNIKTooLong         = errors.New("NIK must not exceed 9 characters")
+	ErrNIKTooLong         = errors.New("NIK must not exceed 50 characters")
 
 	// ── employee ──────────────────────────────────────────────
 	ErrEmployeeNotFound = errors.New("Employee not found")
 	ErrEmployeeExists   = errors.New("Employee with this NIK already exists")
-	ErrNIKInvalid       = errors.New("NIK must be exactly 9 digits")
+	ErrNIKInvalid       = errors.New("NIK must contain digits only")
 	ErrNameRequired     = errors.New("Employee name is required")
 	ErrDeptRequired     = errors.New("Department is required")
 	ErrPosRequired      = errors.New("Position is required")
@@ -291,7 +291,7 @@ func FriendlyError(err error) (message string, statusCode int) {
 		return ErrTokenInvalid.Error(), fiber.StatusUnauthorized
 	case strings.Contains(msgLower, "user not found"), strings.Contains(msgLower, "employee not found"):
 		return ErrEmployeeNotFound.Error(), fiber.StatusNotFound
-	case strings.Contains(msgLower, "nik must be exactly 9 digits"):
+	case strings.Contains(msgLower, "nik must contain digits only"):
 		return sendValidationMsg("nik", ErrNIKInvalid.Error()), fiber.StatusUnprocessableEntity
 	case strings.Contains(msgLower, "name is required"):
 		return sendValidationMsg("name", ErrNameRequired.Error()), fiber.StatusUnprocessableEntity
@@ -301,7 +301,7 @@ func FriendlyError(err error) (message string, statusCode int) {
 		return sendValidationMsg("password", ErrPasswordTooLong.Error()), fiber.StatusUnprocessableEntity
 	case strings.Contains(msgLower, "name must not exceed 100 characters"):
 		return sendValidationMsg("name", ErrNameTooLong.Error()), fiber.StatusUnprocessableEntity
-	case strings.Contains(msgLower, "nik must not exceed 9 characters"):
+	case strings.Contains(msgLower, "nik must not exceed 50 characters"):
 		return sendValidationMsg("nik", ErrNIKTooLong.Error()), fiber.StatusUnprocessableEntity
 	case strings.Contains(msgLower, "photo file is required"):
 		return ErrPhotoRequired.Error(), fiber.StatusBadRequest

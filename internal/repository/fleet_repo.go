@@ -231,13 +231,34 @@ func (r *FleetRepo) AutoAllocate(date, shift string) error {
 		return err
 	}
 
-	// Load FTW status for the target date (skip "belum"/"pulang" operators, same as FE)
-	ftwUnfit := make(map[string]bool)
+	// Aturan kelayakan MVP (28 Agu 2026) — inti produk: mengurangi idle time
+	// unit tanpa pasangan operator. Operator hanya boleh dipasangkan bila
+	// KETIGANYA terpenuhi pada tanggal alokasi:
+	//   1. kompetensi Type EGI cocok & belum kedaluwarsa (dicek di loop),
+	//   2. PUNYA data hadir     — attendance_logs berstatus hadir/terlambat,
+	//   3. PUNYA data Jam Tidur — baris FTW berstatus fit/spare.
+	// Ketiadaan data dihitung TIDAK layak — dulu operator tanpa baris FTW
+	// lolos diam-diam dan kehadiran tidak dicek sama sekali.
+	ftwFit := make(map[string]bool)
 	var ftwLogs []model.FTWRecord
 	r.db.Select("employee_nik, status").Where("log_date = ?", date).Find(&ftwLogs)
 	for _, l := range ftwLogs {
-		if l.St == model.FTWStatusBelum || l.St == model.FTWStatusPulang {
-			ftwUnfit[l.NIK] = true
+		if l.St == model.FTWStatusFit || l.St == model.FTWStatusSpare {
+			ftwFit[l.NIK] = true
+		}
+	}
+
+	hadir := make(map[string]bool)
+	type attRow struct {
+		NIK string `gorm:"column:employee_nik"`
+		St  string `gorm:"column:status"`
+	}
+	var attRows []attRow
+	r.db.Table("attendance_logs").Select("employee_nik, status").
+		Where("attendance_date = ?", date).Scan(&attRows)
+	for _, a := range attRows {
+		if a.St == "hadir" || a.St == "terlambat" {
+			hadir[a.NIK] = true
 		}
 	}
 
@@ -290,8 +311,8 @@ func (r *FleetRepo) AutoAllocate(date, shift string) error {
 				if usedOps[opNik] {
 					continue
 				}
-				// Skip operators who are unfit (belum/pulang) — same as FE
-				if ftwUnfit[opNik] {
+				// Aturan MVP: wajib HADIR dan FIT — tanpa data = tidak layak
+				if !hadir[opNik] || !ftwFit[opNik] {
 					continue
 				}
 				for _, cls := range classes {

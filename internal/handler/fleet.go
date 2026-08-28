@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -198,6 +199,19 @@ func (h *FleetHandler) GetUnitDB(c fiber.Ctx) error {
 		return response.Error(c, fiber.StatusInternalServerError, "Failed to fetch unit DB: "+err.Error())
 	}
 	return response.Success(c, fiber.StatusOK, "Success fetch unit db", units)
+}
+
+// ExportUnitDB godoc
+// GET /api/units/db/export — xlsx seluruh unit DB.
+func (h *FleetHandler) ExportUnitDB(c fiber.Ctx) error {
+	xlsxData, err := h.fleetSvc.ExportUnitDBToExcel()
+	if err != nil {
+		return response.Error(c, fiber.StatusInternalServerError, "Failed to generate export: "+err.Error())
+	}
+	fileName := fmt.Sprintf("units_db_%s.xlsx", time.Now().Format("20060102"))
+	c.Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	c.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fileName))
+	return c.Send(xlsxData)
 }
 
 func (h *FleetHandler) CreateUnitDB(c fiber.Ctx) error {

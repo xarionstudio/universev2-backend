@@ -41,6 +41,7 @@ func setupTestDB() *gorm.DB {
 	// Auto-migrate all models (including repo-specific types)
 	err = db.AutoMigrate(
 		&model.Employee{},
+		&model.PendingRegistration{},
 		&model.Competency{},
 		&model.FTWRecord{},
 		&model.RosterMeta{},

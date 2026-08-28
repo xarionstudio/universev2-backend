@@ -45,7 +45,7 @@ func (s *UserService) CreateUser(req dto.CreateUserRequest) (*model.User, error)
 	}
 	nik := strings.TrimSpace(req.NIK)
 	if !internalpkg.IsValidNIK(nik) {
-		return nil, fmt.Errorf("NIK must be exactly 9 digits")
+		return nil, fmt.Errorf("NIK must contain digits only")
 	}
 	if len(req.Roles) == 0 {
 		return nil, fmt.Errorf("at least one role is required")
@@ -67,7 +67,7 @@ func (s *UserService) CreateUser(req dto.CreateUserRequest) (*model.User, error)
 	nikPtr := nik
 	user := &model.User{
 		Email:        email,
-		Name:         req.Name,
+		Name:         internalpkg.UpperTrim(req.Name),
 		NIK:          &nikPtr,
 		PasswordHash: hash,
 		PasswordSalt: salt,
@@ -126,14 +126,14 @@ func (s *UserService) UpdateUser(id string, req dto.UpdateUserRequest) error {
 	nik := strings.TrimSpace(req.NIK)
 	if nik != "" {
 		if !internalpkg.IsValidNIK(nik) {
-			return fmt.Errorf("NIK must be exactly 9 digits")
+			return fmt.Errorf("NIK must contain digits only")
 		}
 		if other, gerr := s.userRepo.GetByNIK(nik); gerr == nil && other != nil && other.ID != uint(uid) {
 			return fmt.Errorf("NIK is already in use")
 		}
 	}
 
-	existing.Name = req.Name
+	existing.Name = internalpkg.UpperTrim(req.Name)
 	existing.Email = email
 	if nik != "" {
 		existing.NIK = &nik
@@ -235,7 +235,7 @@ func (s *UserService) ImportUsersFromExcel(data []byte) (imported int, skipped i
 		nikVal := strings.TrimSpace(r.NIK)
 		if !internalpkg.IsValidNIK(nikVal) {
 			skipped++
-			rowErrors = append(rowErrors, fmt.Sprintf("NIK %q (%s): NIK must be exactly 9 digits", nikVal, r.Name))
+			rowErrors = append(rowErrors, fmt.Sprintf("NIK %q (%s): NIK must contain digits only", nikVal, r.Name))
 			continue
 		}
 		if s.userRepo.ExistsByNIK(nikVal) {
@@ -268,7 +268,7 @@ func (s *UserService) ImportUsersFromExcel(data []byte) (imported int, skipped i
 
 		u := &model.User{
 			Email:        email,
-			Name:         r.Name,
+			Name:         internalpkg.UpperTrim(r.Name),
 			NIK:          nikPtr,
 			PasswordHash: hash,
 			PasswordSalt: salt,
@@ -339,7 +339,7 @@ func (s *ProfileService) UpdateProfile(userID string, req dto.UpdateProfileReque
 		}
 		user, err := s.userRepo.GetByID(uint(uid))
 		if err == nil && user != nil {
-			user.Name = req.Name
+			user.Name = internalpkg.UpperTrim(req.Name)
 			user.Email = email
 			return s.userRepo.Update(uint(uid), user)
 		}

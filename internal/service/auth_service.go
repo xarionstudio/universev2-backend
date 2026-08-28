@@ -15,7 +15,7 @@ import (
 
 // AuthService handles authentication business logic.
 //
-// Identitas akun adalah NIK (9 digit): login dan pendaftaran memakai NIK,
+// Identitas akun adalah NIK (angka, panjang bebas): login dan pendaftaran memakai NIK,
 // email tinggal data kontak opsional. Kunci domain email perusahaan yang
 // dulu ada di sini ikut dilepas — tanpa verifikasi email ia tidak pernah
 // menjadi pagar sungguhan, dan email kini boleh kosong.
@@ -116,7 +116,7 @@ func (s *AuthService) Register(req dto.RegisterRequest) (*RegisterResult, error)
 		return nil, fmt.Errorf("name is required")
 	}
 	if !internalpkg.IsValidNIK(req.NIK) {
-		return nil, fmt.Errorf("NIK must be exactly 9 digits")
+		return nil, fmt.Errorf("NIK must contain digits only")
 	}
 	if internalpkg.IsTrimmedEmpty(req.Dept) {
 		return nil, fmt.Errorf("department is required")
@@ -140,9 +140,6 @@ func (s *AuthService) Register(req dto.RegisterRequest) (*RegisterResult, error)
 	if len([]rune(req.Name)) > 100 {
 		return nil, fmt.Errorf("name must not exceed 100 characters")
 	}
-	if len(req.NIK) > 9 {
-		return nil, fmt.Errorf("NIK must not exceed 9 characters")
-	}
 
 	if email != "" && s.userRepo.ExistsByEmail(email) {
 		return nil, fmt.Errorf("email is already registered")
@@ -160,7 +157,7 @@ func (s *AuthService) Register(req dto.RegisterRequest) (*RegisterResult, error)
 	nikPtr := nik
 	user := &model.User{
 		Email:        email,
-		Name:         req.Name,
+		Name:         internalpkg.UpperTrim(req.Name),
 		NIK:          &nikPtr,
 		PasswordHash: hash,
 		PasswordSalt: salt,

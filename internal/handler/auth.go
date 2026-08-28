@@ -35,7 +35,7 @@ func (h *AuthHandler) Login(c fiber.Ctx) error {
 		case "account is inactive":
 			return response.Error(c, fiber.StatusForbidden, "Account is inactive")
 		case "invalid nik format":
-			return sendValidationError(c, "nik", "NIK must be exactly 9 digits")
+			return sendValidationError(c, "nik", "NIK must contain digits only")
 		default:
 			return response.Error(c, fiber.StatusBadRequest, msg)
 		}
@@ -71,8 +71,8 @@ func (h *AuthHandler) Register(c fiber.Ctx) error {
 			return response.Error(c, fiber.StatusConflict, "NIK is already registered")
 		case "email is already registered":
 			return response.Error(c, fiber.StatusConflict, "Email is already registered")
-		case "NIK must be exactly 9 digits":
-			return sendValidationError(c, "nik", "NIK must be exactly 9 digits")
+		case "NIK must contain digits only":
+			return sendValidationError(c, "nik", "NIK must contain digits only")
 		case "invalid email format":
 			return sendValidationError(c, "email", "Invalid email format")
 		case "password must be at least 8 characters and contain both letters and numbers":
@@ -81,8 +81,6 @@ func (h *AuthHandler) Register(c fiber.Ctx) error {
 			return sendValidationError(c, "password", "Password must not exceed 72 characters")
 		case "name must not exceed 100 characters":
 			return sendValidationError(c, "name", "Name must not exceed 100 characters")
-		case "NIK must not exceed 9 characters":
-			return sendValidationError(c, "nik", "NIK must not exceed 9 characters")
 		default:
 			if len(msg) > 0 && msg[0] >= 'a' && msg[0] <= 'z' {
 				return sendValidationError(c, "field", msg)

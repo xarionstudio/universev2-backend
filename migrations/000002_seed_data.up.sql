@@ -93,11 +93,11 @@ ON CONFLICT (nik) DO NOTHING;
 INSERT INTO employee_competencies (employee_id, class_name, simper_no, expiry_date)
 SELECT e.id, c.class_name, c.simper_no, c.expiry_date::DATE
 FROM (VALUES
-    ('503264133', 'DT', 'DT Kelas A', '2027-03-14'),
-    ('503264134', 'EX', 'Exca Kelas B', '2026-11-20'),
-    ('503264139', 'EX', 'Exca Kelas A', '2027-05-10'),
-    ('503264141', 'GR', 'GR Kelas B', '2026-12-01'),
-    ('503264142', 'DT', 'DT Kelas A', '2027-10-20')
+    ('503264133', 'HD 785 / 777', 'DT Kelas A', '2027-03-14'),
+    ('503264134', 'PC 2000', 'Exca Kelas B', '2026-11-20'),
+    ('503264139', 'PC 2000', 'Exca Kelas A', '2027-05-10'),
+    ('503264141', 'GRADER', 'GR Kelas B', '2026-12-01'),
+    ('503264142', 'HD 785 / 777', 'DT Kelas A', '2027-10-20')
 ) AS c(nik, class_name, simper_no, expiry_date)
 JOIN employees e ON e.nik = c.nik
 ON CONFLICT DO NOTHING;

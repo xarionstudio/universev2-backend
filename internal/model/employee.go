@@ -41,3 +41,20 @@ type Employee struct {
 }
 
 func (Employee) TableName() string { return "employees" }
+
+// PendingRegistration: baris impor Excel karyawan yang DITAHAN karena
+// departemennya tidak dikenal sistem (menu Karyawan → Pending Registrasi).
+// NIK unik — impor ulang NIK yang sama memperbarui entrinya, dan impor yang
+// akhirnya berhasil menghapusnya.
+type PendingRegistration struct {
+	ID        uint      `json:"id" gorm:"column:id;primaryKey;autoIncrement"`
+	NIK       string    `json:"nik" gorm:"column:nik;uniqueIndex:uq_pending_registrations_nik"`
+	Name      string    `json:"name" gorm:"column:name"`
+	Dept      string    `json:"dept" gorm:"column:dept"`
+	Pos       string    `json:"pos" gorm:"column:pos"`
+	Reason    string    `json:"reason" gorm:"column:reason"`
+	CreatedAt time.Time `json:"createdAt" gorm:"column:created_at"`
+	UpdatedAt time.Time `json:"updatedAt" gorm:"column:updated_at"`
+}
+
+func (PendingRegistration) TableName() string { return "pending_registrations" }

@@ -89,10 +89,24 @@ func (s *FleetService) GetAllocations(date, shift string) (model.FleetAllocRespo
 	}
 	result := make(model.FleetAllocResponse)
 	for _, a := range allocs {
-		if result[a.Date] == nil {
-			result[a.Date] = make(map[string]map[string]string)
+		// Kolom DATE bisa terbaca "2026-09-01T00:00:00Z" — kunci respons
+		// harus tanggal polos YYYY-MM-DD.
+		dateKey := a.Date
+		if len(dateKey) > 10 {
+			dateKey = dateKey[:10]
 		}
-		result[a.Date][a.Shift] = a.Units
+		if result[dateKey] == nil {
+			result[dateKey] = make(map[string]map[string]string)
+		}
+		if result[dateKey][a.Shift] == nil {
+			result[dateKey][a.Shift] = make(map[string]string)
+		}
+		// GABUNGKAN unit→NIK semua fleet pada tanggal+shift yang sama —
+		// assignment langsung membuat tiap fleet saling menimpa, dan fleet
+		// terakhir (yang bisa saja tanpa operator) mengosongkan respons.
+		for unit, nik := range a.Units {
+			result[dateKey][a.Shift][unit] = nik
+		}
 	}
 	return result, nil
 }
@@ -190,6 +204,15 @@ func (s *FleetService) GetUnitHistory(code string) ([]model.UnitHist, error) {
 // GetUnitDB returns all unit DB entries
 func (s *FleetService) GetUnitDB() ([]model.UnitDb, error) {
 	return s.repo.GetUnitDB()
+}
+
+// ExportUnitDBToExcel menghasilkan xlsx seluruh unit DB.
+func (s *FleetService) ExportUnitDBToExcel() ([]byte, error) {
+	units, err := s.repo.GetUnitDB()
+	if err != nil {
+		return nil, err
+	}
+	return export.WriteUnitDBExcel(units)
 }
 
 // CreateUnitDB creates a new unit DB entry

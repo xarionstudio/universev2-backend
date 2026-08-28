@@ -435,6 +435,49 @@ func GenerateEmployeeExcel(employees []model.Employee) ([]byte, error) {
 // Expected column order matches GenerateEmployeeExcel / employeeHeaders.
 // Row 1-3 are treated as header/metadata rows and skipped; data starts at row 4
 // or wherever the first row with a valid NIK value appears.
+// WriteUnitDBExcel menghasilkan xlsx daftar unit (GET /api/units/db/export).
+// Status diringkas satu kolom: breakdown > standby > ready > nonaktif —
+// urutan prioritas yang sama dengan papan Status Unit.
+func WriteUnitDBExcel(units []model.UnitDb) ([]byte, error) {
+	f := excelize.NewFile()
+	defer f.Close()
+	sheet := "Units"
+	idx, err := f.NewSheet(sheet)
+	if err != nil {
+		return nil, err
+	}
+	f.SetActiveSheet(idx)
+	_ = f.DeleteSheet("Sheet1")
+
+	headers := []string{"Code", "EGI", "Product", "Class", "Category", "Area", "Status", "Location", "Updated", "By"}
+	for i, h := range headers {
+		cell, _ := excelize.CoordinatesToCellName(i+1, 1)
+		_ = f.SetCellValue(sheet, cell, h)
+	}
+	for r, u := range units {
+		status := "nonaktif"
+		switch {
+		case u.Breakdown:
+			status = "breakdown"
+		case u.Standby:
+			status = "standby"
+		case u.Active:
+			status = "ready"
+		}
+		vals := []string{u.Code, u.EGI, u.Product, u.Cls, u.Category, u.Area, status, u.Loc, u.Upd, u.By}
+		for c, v := range vals {
+			cell, _ := excelize.CoordinatesToCellName(c+1, r+2)
+			_ = f.SetCellValue(sheet, cell, v)
+		}
+	}
+
+	buf, err := f.WriteToBuffer()
+	if err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
 func ParseEmployeeExcel(data []byte) ([]model.Employee, error) {
 	f, err := excelize.OpenReader(bytes.NewReader(data))
 	if err != nil {

@@ -16,6 +16,42 @@ func NewEmployeeRepo(db *gorm.DB) *EmployeeRepo {
 	return &EmployeeRepo{db: db}
 }
 
+// ── Pending Registrasi (impor karyawan yang ditahan) ─────────────────────
+
+func (r *EmployeeRepo) ListPending() ([]model.PendingRegistration, error) {
+	var rows []model.PendingRegistration
+	err := r.db.Order("created_at DESC, id DESC").Find(&rows).Error
+	return rows, err
+}
+
+// UpsertPending: satu baris per NIK — impor ulang NIK yang sama memperbarui
+// entri pending-nya, bukan menumpuk kembaran.
+func (r *EmployeeRepo) UpsertPending(p *model.PendingRegistration) error {
+	r.db.Where("nik = ?", p.NIK).Delete(&model.PendingRegistration{})
+	return r.db.Create(p).Error
+}
+
+func (r *EmployeeRepo) GetPendingByID(id uint) (*model.PendingRegistration, error) {
+	var row model.PendingRegistration
+	if err := r.db.First(&row, id).Error; err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+func (r *EmployeeRepo) UpdatePending(row *model.PendingRegistration) error {
+	return r.db.Save(row).Error
+}
+
+func (r *EmployeeRepo) DeletePending(id uint) error {
+	return r.db.Delete(&model.PendingRegistration{}, id).Error
+}
+
+// DeletePendingByNIK: impor yang akhirnya berhasil menutup entri pending-nya.
+func (r *EmployeeRepo) DeletePendingByNIK(nik string) {
+	r.db.Where("nik = ?", nik).Delete(&model.PendingRegistration{})
+}
+
 func (r *EmployeeRepo) List(dept, status, search string) ([]model.Employee, error) {
 	var employees []model.Employee
 	q := r.db.Preload("Komp")
