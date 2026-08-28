@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"universev/internal/dto"
@@ -29,10 +30,69 @@ func (s *FleetService) GetFleetSettings() ([]model.FleetSetting, error) {
 	return s.repo.GetFleetSettings()
 }
 
+// fleetMaxUnits — batas unit per fleet dari business rule kategori "fleet"
+// (default 13); dipakai auto-alokasi DAN validasi formasi fleet.
+func (s *FleetService) fleetMaxUnits() int {
+	maxUnits := 13
+	if s.settingsRepo != nil {
+		if rule, err := s.settingsRepo.GetBusinessRuleByCategory("fleet"); err == nil && rule != nil {
+			var fleetRules struct {
+				MaxUnits int `json:"max_units"`
+			}
+			if json.Unmarshal([]byte(rule.Rules), &fleetRules) == nil && fleetRules.MaxUnits > 0 {
+				maxUnits = fleetRules.MaxUnits
+			}
+		}
+	}
+	return maxUnits
+}
+
+// validateFleetSetting — invariant formasi yang dulu hanya dijaga frontend
+// (dan bisa lolos lewat balapan dua admin / panggilan API langsung):
+// digger unik, unit terdaftar di units_db, satu unit satu fleet, dan batas
+// unit per fleet. excludeID = id fleet yang sedang diedit (0 saat create).
+func (s *FleetService) validateFleetSetting(digger string, units []string, excludeID uint) error {
+	if internalpkg.IsTrimmedEmpty(digger) {
+		return fmt.Errorf("digger code is required")
+	}
+	if maxUnits := s.fleetMaxUnits(); len(units) > maxUnits {
+		return fmt.Errorf("too many units: max %d per fleet", maxUnits)
+	}
+	seen := make(map[string]bool, len(units))
+	for _, u := range units {
+		if seen[u] {
+			return fmt.Errorf("duplicate unit code: %s", u)
+		}
+		seen[u] = true
+	}
+	taken, err := s.repo.FleetDiggerTaken(digger, excludeID)
+	if err != nil {
+		return err
+	}
+	if taken {
+		return fmt.Errorf("digger already used by another fleet")
+	}
+	missing, err := s.repo.MissingUnitCodes(units)
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("unknown unit codes: %s", strings.Join(missing, ", "))
+	}
+	clash, err := s.repo.UnitsInOtherFleets(units, excludeID)
+	if err != nil {
+		return err
+	}
+	if len(clash) > 0 {
+		return fmt.Errorf("units already in another fleet: %s", strings.Join(clash, ", "))
+	}
+	return nil
+}
+
 // CreateFleetSetting creates a new fleet setting
 func (s *FleetService) CreateFleetSetting(req dto.CreateFleetSettingRequest) (*model.FleetSetting, error) {
-	if internalpkg.IsTrimmedEmpty(req.Digger) {
-		return nil, fmt.Errorf("digger code is required")
+	if err := s.validateFleetSetting(req.Digger, req.Units, 0); err != nil {
+		return nil, err
 	}
 	f := &model.FleetSetting{
 		Digger: req.Digger,
@@ -56,8 +116,8 @@ func (s *FleetService) UpdateFleetSetting(id string, req dto.UpdateFleetSettingR
 	if err != nil {
 		return fmt.Errorf("invalid ID")
 	}
-	if internalpkg.IsTrimmedEmpty(req.Digger) {
-		return fmt.Errorf("digger code is required")
+	if err := s.validateFleetSetting(req.Digger, req.Units, uint(uid)); err != nil {
+		return err
 	}
 	f := &model.FleetSetting{
 		Digger: req.Digger,
@@ -121,17 +181,7 @@ func (s *FleetService) AutoAllocate(req dto.AutoAllocateRequest) (model.FleetAll
 	}
 
 	// Validate max units (default 13, can be overridden by business rules)
-	maxUnits := 13
-	if s.settingsRepo != nil {
-		if rule, err := s.settingsRepo.GetBusinessRuleByCategory("fleet"); err == nil && rule != nil {
-			var fleetRules struct {
-				MaxUnits int `json:"max_units"`
-			}
-			if json.Unmarshal([]byte(rule.Rules), &fleetRules) == nil && fleetRules.MaxUnits > 0 {
-				maxUnits = fleetRules.MaxUnits
-			}
-		}
-	}
+	maxUnits := s.fleetMaxUnits()
 
 	// Check current allocation count
 	allocations, err := s.repo.GetAllocations(req.Date, req.Shift)

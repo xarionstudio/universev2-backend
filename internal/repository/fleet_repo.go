@@ -2,6 +2,8 @@ package repository
 
 import (
 	"fmt"
+	"log"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -23,23 +25,30 @@ func (r *FleetRepo) GetUnitStatuses() ([]model.Unit, error) {
 		return nil, err
 	}
 
-	var units []model.Unit
+	// Riwayat diambil SEKALI dengan window function (Postgres & SQLite modern):
+	// papan kini ~514 unit hasil backfill 000024 dan dipoll 60 detik oleh
+	// beberapa halaman — versi per-baris berarti 1+N query per panggilan.
+	var histRows []model.UnitHistoryRow
+	if err := r.db.Raw(`SELECT id, unit_code, hist_when, hist_what, hist_why, hist_status FROM (
+			SELECT h.*, ROW_NUMBER() OVER (PARTITION BY unit_code ORDER BY id DESC) AS rn
+			FROM unit_status_histories h
+		) t WHERE rn <= 10 ORDER BY unit_code ASC, id DESC`).Scan(&histRows).Error; err != nil {
+		return nil, err
+	}
+	histBy := make(map[string][]model.UnitHist, len(rows))
+	for _, h := range histRows {
+		histBy[h.UnitCode] = append(histBy[h.UnitCode], model.UnitHist{h.HistWhen, h.HistWhat, h.HistWhy, h.HistStatus})
+	}
+
+	units := make([]model.Unit, 0, len(rows))
 	for _, row := range rows {
-		var histRows []model.UnitHistoryRow
-		r.db.Where("unit_code = ?", row.Code).Order("id DESC").Limit(10).Find(&histRows)
-
-		var hist []model.UnitHist
-		for _, h := range histRows {
-			hist = append(hist, model.UnitHist{h.HistWhen, h.HistWhat, h.HistWhy, h.HistStatus})
-		}
-
 		units = append(units, model.Unit{
 			Code:   row.Code,
 			Type:   row.TypeInfo,
 			Status: row.Status,
 			Loc:    row.Location,
 			Upd:    row.UpdatedNote,
-			Hist:   hist,
+			Hist:   histBy[row.Code],
 		})
 	}
 
@@ -87,7 +96,10 @@ func (r *FleetRepo) GetFleetSettings() ([]model.FleetSetting, error) {
 
 	for i, f := range fleets {
 		var fsu []model.FleetSettingUnit
-		r.db.Where("fleet_setting_id = ?", f.ID).Find(&fsu)
+		// urutan deterministik: kolom posisi tidak ada, jadi urutan klik saat
+		// menyimpan memang tak terpulihkan — tanpa ORDER BY urutan badge di UI
+		// bisa berubah antar kunjungan mengikuti heap/index scan
+		r.db.Where("fleet_setting_id = ?", f.ID).Order("unit_code ASC").Find(&fsu)
 		var codes []string
 		for _, u := range fsu {
 			codes = append(codes, u.UnitCode)
@@ -99,29 +111,89 @@ func (r *FleetRepo) GetFleetSettings() ([]model.FleetSetting, error) {
 }
 
 func (r *FleetRepo) CreateFleetSetting(f *model.FleetSetting) error {
-	if err := r.db.Create(f).Error; err != nil {
-		return err
-	}
-	for _, code := range f.Units {
-		r.db.Create(&model.FleetSettingUnit{FleetSettingID: f.ID, UnitCode: code})
-	}
-	return nil
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(f).Error; err != nil {
+			return err
+		}
+		for _, code := range f.Units {
+			if err := tx.Create(&model.FleetSettingUnit{FleetSettingID: f.ID, UnitCode: code}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (r *FleetRepo) UpdateFleetSetting(id uint, f *model.FleetSetting) error {
-	if err := r.db.Model(&model.FleetSetting{}).Where("id = ?", id).Updates(map[string]interface{}{
-		"digger_code": f.Digger,
-		"location":    f.Loc,
-		"bus_code":    f.Bus,
-		"is_active":   f.Active,
-	}).Error; err != nil {
-		return err
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.FleetSetting{}).Where("id = ?", id).Updates(map[string]interface{}{
+			"digger_code": f.Digger,
+			"location":    f.Loc,
+			"bus_code":    f.Bus,
+			"is_active":   f.Active,
+		}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("fleet_setting_id = ?", id).Delete(&model.FleetSettingUnit{}).Error; err != nil {
+			return err
+		}
+		for _, code := range f.Units {
+			if err := tx.Create(&model.FleetSettingUnit{FleetSettingID: id, UnitCode: code}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// FleetDiggerTaken — apakah digger_code sudah dipakai fleet lain (excludeID
+// untuk edit terhadap diri sendiri). Cadangan indeks unik di DB: cek dini ini
+// menghasilkan pesan yang bisa dibaca, indeksnya menutup balapan.
+func (r *FleetRepo) FleetDiggerTaken(digger string, excludeID uint) (bool, error) {
+	var n int64
+	q := r.db.Model(&model.FleetSetting{}).Where("digger_code = ?", digger)
+	if excludeID > 0 {
+		q = q.Where("id <> ?", excludeID)
 	}
-	r.db.Where("fleet_setting_id = ?", id).Delete(&model.FleetSettingUnit{})
-	for _, code := range f.Units {
-		r.db.Create(&model.FleetSettingUnit{FleetSettingID: id, UnitCode: code})
+	err := q.Count(&n).Error
+	return n > 0, err
+}
+
+// MissingUnitCodes — kode yang TIDAK ada di units_db.
+func (r *FleetRepo) MissingUnitCodes(codes []string) ([]string, error) {
+	if len(codes) == 0 {
+		return nil, nil
 	}
-	return nil
+	var found []string
+	if err := r.db.Model(&model.UnitDb{}).Where("code IN ?", codes).Pluck("code", &found).Error; err != nil {
+		return nil, err
+	}
+	have := make(map[string]bool, len(found))
+	for _, c := range found {
+		have[c] = true
+	}
+	var missing []string
+	for _, c := range codes {
+		if !have[c] {
+			missing = append(missing, c)
+		}
+	}
+	return missing, nil
+}
+
+// UnitsInOtherFleets — kode yang sudah terdaftar pada formasi fleet LAIN
+// (invariant: satu unit satu fleet).
+func (r *FleetRepo) UnitsInOtherFleets(codes []string, excludeID uint) ([]string, error) {
+	if len(codes) == 0 {
+		return nil, nil
+	}
+	var clash []string
+	q := r.db.Model(&model.FleetSettingUnit{}).Where("unit_code IN ?", codes)
+	if excludeID > 0 {
+		q = q.Where("fleet_setting_id <> ?", excludeID)
+	}
+	err := q.Pluck("unit_code", &clash).Error
+	return clash, err
 }
 
 func (r *FleetRepo) DeleteFleetSetting(id uint) error {
@@ -466,7 +538,44 @@ func (r *FleetRepo) GetUnitDB() ([]model.UnitDb, error) {
 }
 
 func (r *FleetRepo) CreateUnitDB(u *model.UnitDb) error {
-	return r.db.Create(u).Error
+	if err := r.db.Create(u).Error; err != nil {
+		return err
+	}
+	r.ensureUnitStatusRow(u)
+	return nil
+}
+
+// ensureUnitStatusRow: papan Status Unit memuat semua unit AKTIF (MVP: idle
+// harus terlihat; selaras filter is_active migrasi 000024) — unit baru
+// langsung diberi baris status; tanpa ini PUT status unit tersebut
+// meng-update 0 baris tanpa suara. Konflik unit_code (balapan) memang
+// diabaikan lewat ON CONFLICT; kegagalan lain dicatat ke log supaya unit
+// yang tak muncul di papan bisa dilacak.
+func (r *FleetRepo) ensureUnitStatusRow(u *model.UnitDb) {
+	if !u.Active {
+		return
+	}
+	status := "ready"
+	switch {
+	case u.Breakdown:
+		status = "breakdown"
+	case u.Standby:
+		status = "standby"
+	}
+	typeInfo := strings.Trim(strings.TrimSpace(u.EGI+" · "+u.Product), "· ")
+	// unit_statuses.type_info VARCHAR(150), sumbernya egi+product 2×VARCHAR(100)
+	if runes := []rune(typeInfo); len(runes) > 150 {
+		typeInfo = string(runes[:150])
+	}
+	loc := u.Loc
+	if loc == "" {
+		loc = u.Area
+	}
+	if err := r.db.Exec(`INSERT INTO unit_statuses (unit_code, type_info, status, location, updated_note)
+		VALUES (?, ?, ?, ?, '') ON CONFLICT (unit_code) DO NOTHING`,
+		u.Code, typeInfo, status, loc).Error; err != nil {
+		log.Printf("ensureUnitStatusRow %s: %v", u.Code, err)
+	}
 }
 
 func (r *FleetRepo) UpdateUnitDB(u *model.UnitDb) error {
@@ -479,9 +588,20 @@ func (r *FleetRepo) DeleteUnitDB(id uint) error {
 	return r.db.Where("id = ?", id).Delete(&model.UnitDb{}).Error
 }
 
-// DeleteUnitDBByCode deletes a unit DB entry by unit code
+// DeleteUnitDBByCode deletes a unit DB entry by unit code. Baris papan
+// status + riwayatnya ikut dihapus — ensureUnitStatusRow membuatnya
+// otomatis saat create, jadi tanpa ini unit terhapus meninggalkan baris
+// yatim di papan Status Unit.
 func (r *FleetRepo) DeleteUnitDBByCode(code string) error {
-	return r.db.Where("code = ?", code).Delete(&model.UnitDb{}).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("code = ?", code).Delete(&model.UnitDb{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("unit_code = ?", code).Delete(&model.UnitStatusRow{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("unit_code = ?", code).Delete(&model.UnitHistoryRow{}).Error
+	})
 }
 
 func (r *FleetRepo) BulkCreateUnitDB(units []model.UnitDb) (imported int, skipped int, rowErrors []string, err error) {
@@ -502,6 +622,7 @@ func (r *FleetRepo) BulkCreateUnitDB(units []model.UnitDb) (imported int, skippe
 			rowErrors = append(rowErrors, fmt.Sprintf("Code %q: already exists, updated record", u.Code))
 		} else {
 			if err := r.db.Create(&u).Error; err == nil {
+				r.ensureUnitStatusRow(&u)
 				imported++
 			} else {
 				skipped++

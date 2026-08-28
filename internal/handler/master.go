@@ -3,6 +3,7 @@ package handler
 import (
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"time"
 
@@ -12,6 +13,17 @@ import (
 	"universev/internal/service"
 	"universev/pkg/response"
 )
+
+// paramCode — kode entri dari segmen path ":id". Kode master boleh berisi
+// spasi ("Mess 31 Blok A"), jadi klien mengirimnya ter-escape; unescape di
+// sini aman dua arah (string tanpa '%' lolos apa adanya).
+func paramCode(c fiber.Ctx) string {
+	code := c.Params("id")
+	if dec, err := url.PathUnescape(code); err == nil {
+		return dec
+	}
+	return code
+}
 
 type MasterHandler struct {
 	masterSvc *service.MasterService
@@ -65,6 +77,9 @@ func (h *MasterHandler) CreateMasterEntry(c fiber.Ctx) error {
 
 	created, err := h.masterSvc.BulkCreate(cat, []interface{}{entry})
 	if err != nil {
+		if isDuplicateKeyErr(err) {
+			return response.Error(c, fiber.StatusConflict, "Code already exists in this category")
+		}
 		return response.Error(c, fiber.StatusInternalServerError, "Failed to create master entry: "+err.Error())
 	}
 	createdEntries, ok := created.([]interface{})
@@ -75,7 +90,7 @@ func (h *MasterHandler) CreateMasterEntry(c fiber.Ctx) error {
 }
 
 func (h *MasterHandler) UpdateMasterEntry(c fiber.Ctx) error {
-	code := c.Params("id")
+	code := paramCode(c)
 	if isTrimmedEmpty(code) {
 		return response.Error(c, fiber.StatusBadRequest, "Entry code is required")
 	}
@@ -96,13 +111,22 @@ func (h *MasterHandler) UpdateMasterEntry(c fiber.Ctx) error {
 	}
 
 	if err := h.masterSvc.UpdateEntry(cat, code, updates); err != nil {
+		switch err.Error() {
+		case "invalid category":
+			return response.Error(c, fiber.StatusBadRequest, "Invalid category")
+		case "entry not found":
+			return response.Error(c, fiber.StatusNotFound, "Master entry not found")
+		}
+		if isDuplicateKeyErr(err) {
+			return response.Error(c, fiber.StatusConflict, "Code already exists in this category")
+		}
 		return response.Error(c, fiber.StatusInternalServerError, "Failed to update master entry: "+err.Error())
 	}
 	return response.Success(c, fiber.StatusOK, "Master entry updated", nil)
 }
 
 func (h *MasterHandler) DeleteMasterEntry(c fiber.Ctx) error {
-	code := c.Params("id")
+	code := paramCode(c)
 	if isTrimmedEmpty(code) {
 		return response.Error(c, fiber.StatusBadRequest, "Entry code is required")
 	}
@@ -112,6 +136,12 @@ func (h *MasterHandler) DeleteMasterEntry(c fiber.Ctx) error {
 	}
 
 	if err := h.masterSvc.BulkDelete(cat, []string{code}); err != nil {
+		switch err.Error() {
+		case "invalid category":
+			return response.Error(c, fiber.StatusBadRequest, "Invalid category")
+		case "entry not found":
+			return response.Error(c, fiber.StatusNotFound, "Master entry not found")
+		}
 		return response.Error(c, fiber.StatusInternalServerError, "Failed to delete master entry: "+err.Error())
 	}
 	return response.Success(c, fiber.StatusOK, "Master entry deleted", nil)
@@ -185,6 +215,14 @@ func (h *MasterHandler) ExportMaster(c fiber.Ctx) error {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+// isDuplicateKeyErr — pelanggaran unik code (Postgres 23505 / SQLite) →
+// biarkan handler menjawab 409, bukan 500 dengan pesan mentah driver.
+func isDuplicateKeyErr(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "duplicate key") ||
+		strings.Contains(msg, "UNIQUE constraint")
+}
 
 func buildEntryFromMap(cat string, body map[string]interface{}) interface{} {
 	name, _ := body["name"].(string)

@@ -50,7 +50,7 @@ type Unit struct {
 
 type FleetSetting struct {
 	ID     uint     `json:"id" gorm:"column:id;primaryKey;autoIncrement"`
-	Digger string   `json:"digger" gorm:"column:digger_code"`
+	Digger string   `json:"digger" gorm:"column:digger_code;uniqueIndex:uq_fleet_settings_digger"`
 	Loc    string   `json:"loc" gorm:"column:location"`
 	Bus    string   `json:"bus" gorm:"column:bus_code"`
 	Active bool     `json:"active" gorm:"column:is_active"`
@@ -59,9 +59,11 @@ type FleetSetting struct {
 
 func (FleetSetting) TableName() string { return "fleet_settings" }
 
+// UnitCode juga ber-indeks unik SENDIRI (bukan hanya bagian PK komposit):
+// satu unit hanya boleh berada di satu formasi fleet — lihat migrasi 000025.
 type FleetSettingUnit struct {
 	FleetSettingID uint   `gorm:"column:fleet_setting_id;primaryKey"`
-	UnitCode       string `gorm:"column:unit_code;primaryKey"`
+	UnitCode       string `gorm:"column:unit_code;primaryKey;uniqueIndex:uq_fleet_setting_units_unit"`
 }
 
 func (FleetSettingUnit) TableName() string { return "fleet_setting_units" }

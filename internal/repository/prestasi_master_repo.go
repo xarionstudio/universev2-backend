@@ -1,6 +1,8 @@
 package repository
 
 import (
+	"fmt"
+
 	"gorm.io/gorm"
 
 	"universev/internal/model"
@@ -235,22 +237,38 @@ func (r *MasterRepo) Create(cat string, entry interface{}) error {
 	return r.db.Create(entry).Error
 }
 
-// Update updates an entry by code for the given category
+// Update updates an entry by code for the given category. Kategori tak
+// dikenal / kode tak ada mengembalikan error eksplisit — dulu no-op senyap
+// ber-200 (edit hantu tidak pernah ketahuan).
 func (r *MasterRepo) Update(cat string, code string, updates map[string]interface{}) error {
 	tbl := categoryTableMap(cat)
 	if tbl == nil {
-		return nil
+		return fmt.Errorf("invalid category")
 	}
-	return r.db.Model(tbl).Where("code = ?", code).Updates(updates).Error
+	res := r.db.Model(tbl).Where("code = ?", code).Updates(updates)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("entry not found")
+	}
+	return nil
 }
 
 // Delete deletes an entry by code for the given category
 func (r *MasterRepo) Delete(cat string, code string) error {
 	tbl := categoryTableMap(cat)
 	if tbl == nil {
-		return nil
+		return fmt.Errorf("invalid category")
 	}
-	return r.db.Where("code = ?", code).Delete(tbl).Error
+	res := r.db.Where("code = ?", code).Delete(tbl)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("entry not found")
+	}
+	return nil
 }
 
 // categoryTableMap maps category key to its model struct for GORM

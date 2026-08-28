@@ -3,8 +3,10 @@ package tests
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -121,13 +123,52 @@ func TestFleetAndUnitsEndpoints(t *testing.T) {
 	})
 
 	t.Run("POST /api/units/db", func(t *testing.T) {
-		body, _ := json.Marshal(map[string]string{"code": "DT9999", "type": "DT777"})
+		// active:true — unit aktif WAJIB langsung punya baris di papan status
+		// (ensureUnitStatusRow); unit nonaktif justru tidak boleh muncul.
+		body, _ := json.Marshal(map[string]interface{}{
+			"code": "DT9999", "egi": "HD 785", "product": "KOMATSU", "active": true,
+		})
 		req := httptest.NewRequest("POST", "/api/units/db", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+token)
 		resp, _ := app.Test(req)
 		if resp.StatusCode != http.StatusCreated {
 			t.Errorf("Expected 201, got %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("GET /api/units/status memuat unit baru", func(t *testing.T) {
+		// Regresi yang dijaga: ensureUnitStatusRow membuang error insert-nya,
+		// jadi hanya pembacaan papan yang bisa membuktikan barisnya tercipta.
+		req := httptest.NewRequest("GET", "/api/units/status", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, _ := app.Test(req)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Expected 200, got %d", resp.StatusCode)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		if !strings.Contains(string(raw), "DT9999") {
+			t.Errorf("unit DT9999 tidak muncul di papan status setelah dibuat")
+		}
+	})
+
+	t.Run("POST /api/units/db nonaktif tidak masuk papan", func(t *testing.T) {
+		body, _ := json.Marshal(map[string]interface{}{
+			"code": "XX0001", "egi": "HD 785", "active": false,
+		})
+		req := httptest.NewRequest("POST", "/api/units/db", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, _ := app.Test(req)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("Expected 201, got %d", resp.StatusCode)
+		}
+		reqSt := httptest.NewRequest("GET", "/api/units/status", nil)
+		reqSt.Header.Set("Authorization", "Bearer "+token)
+		respSt, _ := app.Test(reqSt)
+		raw, _ := io.ReadAll(respSt.Body)
+		if strings.Contains(string(raw), "XX0001") {
+			t.Errorf("unit nonaktif XX0001 tidak boleh muncul di papan status")
 		}
 	})
 
@@ -143,12 +184,28 @@ func TestFleetAndUnitsEndpoints(t *testing.T) {
 	})
 
 	t.Run("DELETE /api/units/db", func(t *testing.T) {
-		// DT9999 was created with auto-increment ID (should be 9 since 8 units seeded)
-		req := httptest.NewRequest("DELETE", "/api/units/db?id=9", nil)
+		// hapus berdasarkan KODE (parameter ?id=N lama menghapus WHERE code='N'
+		// — no-op yang tetap 200), lalu buktikan barisnya benar-benar hilang
+		req := httptest.NewRequest("DELETE", "/api/units/db?code=DT9999", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		resp, _ := app.Test(req)
 		if resp.StatusCode != http.StatusOK {
-			t.Errorf("Expected 200, got %d", resp.StatusCode)
+			t.Fatalf("Expected 200, got %d", resp.StatusCode)
+		}
+		reqDb := httptest.NewRequest("GET", "/api/units/db", nil)
+		reqDb.Header.Set("Authorization", "Bearer "+token)
+		respDb, _ := app.Test(reqDb)
+		raw, _ := io.ReadAll(respDb.Body)
+		if strings.Contains(string(raw), "DT9999") {
+			t.Errorf("DT9999 masih ada di unit DB setelah DELETE")
+		}
+		// baris papan status ikut terhapus — tidak ada baris yatim
+		reqSt := httptest.NewRequest("GET", "/api/units/status", nil)
+		reqSt.Header.Set("Authorization", "Bearer "+token)
+		respSt, _ := app.Test(reqSt)
+		rawSt, _ := io.ReadAll(respSt.Body)
+		if strings.Contains(string(rawSt), "DT9999") {
+			t.Errorf("DT9999 masih ada di papan status setelah DELETE")
 		}
 	})
 }

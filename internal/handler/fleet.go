@@ -100,11 +100,10 @@ func (h *FleetHandler) CreateFleetSetting(c fiber.Ctx) error {
 
 	f, err := h.fleetSvc.CreateFleetSetting(req)
 	if err != nil {
-		msg := err.Error()
-		if msg == "digger code is required" {
-			return sendValidationError(c, "digger", "Digger code is required")
+		if resp, handled := fleetSettingError(c, err); handled {
+			return resp
 		}
-		return response.Error(c, fiber.StatusInternalServerError, msg)
+		return response.Error(c, fiber.StatusInternalServerError, err.Error())
 	}
 	return response.Success(c, fiber.StatusCreated, "Fleet setting created successfully", f)
 }
@@ -121,13 +120,34 @@ func (h *FleetHandler) UpdateFleetSetting(c fiber.Ctx) error {
 		switch msg {
 		case "ID is required":
 			return response.Error(c, fiber.StatusBadRequest, "ID is required")
-		case "digger code is required":
-			return sendValidationError(c, "digger", "Digger code is required")
-		default:
-			return response.Error(c, fiber.StatusInternalServerError, msg)
+		case "invalid ID":
+			return response.Error(c, fiber.StatusBadRequest, "Invalid ID")
 		}
+		if resp, handled := fleetSettingError(c, err); handled {
+			return resp
+		}
+		return response.Error(c, fiber.StatusInternalServerError, msg)
 	}
 	return response.Success(c, fiber.StatusOK, "Fleet setting updated successfully", nil)
+}
+
+// fleetSettingError memetakan error validasi formasi fleet (service
+// validateFleetSetting) ke status yang tepat; (nil,false) = bukan error
+// validasi, biar pemanggil jatuh ke 500.
+func fleetSettingError(c fiber.Ctx, err error) (error, bool) {
+	msg := err.Error()
+	switch {
+	case msg == "digger code is required":
+		return sendValidationError(c, "digger", "Digger code is required"), true
+	case strings.HasPrefix(msg, "too many units"),
+		strings.HasPrefix(msg, "duplicate unit code"),
+		strings.HasPrefix(msg, "unknown unit codes"):
+		return sendValidationError(c, "units", msg), true
+	case msg == "digger already used by another fleet",
+		strings.HasPrefix(msg, "units already in another fleet"):
+		return response.Error(c, fiber.StatusConflict, msg), true
+	}
+	return nil, false
 }
 
 func (h *FleetHandler) DeleteFleetSetting(c fiber.Ctx) error {
