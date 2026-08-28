@@ -1,6 +1,49 @@
 package model
 
-import "time"
+import (
+	"database/sql/driver"
+	"fmt"
+	"time"
+)
+
+// DateOnly adalah kolom DATE yang selalu berbentuk "YYYY-MM-DD" di JSON.
+//
+// Tanpa ini, driver Postgres mengembalikan kolom DATE sebagai time.Time dan
+// GORM menuliskannya ke JSON sebagai "2026-08-28T00:00:00Z" — padahal DTO,
+// filter date_from/date_to, dan frontend semuanya bicara "2026-08-28".
+// Normalisasinya ditaruh di tipe, bukan di tiap query, supaya jalur baca mana
+// pun (termasuk SQLite di test) menghasilkan bentuk yang sama.
+type DateOnly string
+
+func (d *DateOnly) Scan(v any) error {
+	switch x := v.(type) {
+	case nil:
+		*d = ""
+	case time.Time:
+		*d = DateOnly(x.Format("2006-01-02"))
+	case string:
+		*d = DateOnly(firstTen(x))
+	case []byte:
+		*d = DateOnly(firstTen(string(x)))
+	default:
+		return fmt.Errorf("DateOnly: tipe tidak didukung %T", v)
+	}
+	return nil
+}
+
+func (d DateOnly) Value() (driver.Value, error) {
+	if d == "" {
+		return nil, nil
+	}
+	return string(d), nil
+}
+
+func firstTen(s string) string {
+	if len(s) > 10 {
+		return s[:10]
+	}
+	return s
+}
 
 type FTWStatus string
 
@@ -41,10 +84,14 @@ func EvaluateFTW(sleepMin *int) FTWEval {
 }
 
 type FTWRecord struct {
-	ID          uint      `json:"-" gorm:"column:id;primaryKey;autoIncrement"`
-	NIK         string    `json:"nik" gorm:"column:employee_nik"`
-	Name        string    `json:"name" gorm:"-"`
-	Dept        string    `json:"dept" gorm:"-"`
+	ID  uint   `json:"-" gorm:"column:id;primaryKey;autoIncrement"`
+	NIK string `json:"nik" gorm:"column:employee_nik"`
+	// "->" = kolom hasil join, boleh dibaca tapi tidak ditulis;
+	// "-:migration" mencegah AutoMigrate membuatkan kolomnya di ftw_logs.
+	// Sebelumnya bertag "-" yang berarti diabaikan JUGA saat baca, sehingga
+	// name/dept selalu kosong di respons meski query-nya sudah menjoin.
+	Name        string    `json:"name" gorm:"->;-:migration"`
+	Dept        string    `json:"dept" gorm:"->;-:migration"`
 	Shift       string    `json:"shift" gorm:"column:shift"`
 	SleepMin    *int      `json:"sleepMin" gorm:"column:sleep_minutes"`
 	Sleep       string    `json:"sleep" gorm:"column:sleep_formatted"`
@@ -53,7 +100,7 @@ type FTWRecord struct {
 	Hist        []int     `json:"hist" gorm:"-"`
 	CanWork     bool      `json:"canWork" gorm:"column:can_work"`
 	SendTime    string    `json:"sendTime" gorm:"column:send_time"`
-	Date        string    `json:"date" gorm:"column:log_date"`
+	Date        DateOnly  `json:"date" gorm:"column:log_date"`
 	SubmittedAt time.Time `json:"submittedAt" gorm:"column:submitted_at"`
 	// Source membedakan input manual (POST /api/ftw/submit) dari hasil
 	// penarikan terjadwal. Upsert worker menolak menimpa baris 'manual'.

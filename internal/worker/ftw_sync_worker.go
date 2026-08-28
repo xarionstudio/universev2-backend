@@ -223,7 +223,7 @@ func (w *FTWSyncWorker) pullAndPersist(now, dateFrom, since time.Time, run *mode
 			RestHours:       eval.RestHours,
 			CanWork:         eval.CanWork,
 			SendTime:        row.SendTime,
-			Date:            row.LogDate,
+			Date:            model.DateOnly(row.LogDate),
 			SubmittedAt:     asSourceLocal(row.SubmittedAt, w.cfg.FTWSyncLocation),
 			Source:          "sync",
 			SourceSummaryID: &summaryID,

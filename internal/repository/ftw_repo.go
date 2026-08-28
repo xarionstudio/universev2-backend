@@ -93,7 +93,11 @@ func (r *FTWRepo) Submit(rec *model.FTWRecord) error {
 
 func (r *FTWRepo) GetHistory(nik string, days int) ([]model.FTWRecord, error) {
 	var logs []model.FTWRecord
-	q := r.db.Where("employee_nik = ?", nik).Order("log_date DESC")
+	q := r.db.Model(&model.FTWRecord{}).
+		Select("ftw_logs.*, employees.name, employees.dept").
+		Joins("LEFT JOIN employees ON ftw_logs.employee_nik = employees.nik").
+		Where("ftw_logs.employee_nik = ?", nik).
+		Order("ftw_logs.log_date DESC")
 	if days > 0 {
 		q = q.Limit(days)
 	}
