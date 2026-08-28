@@ -1,7 +1,10 @@
 package repository
 
 import (
+	"time"
+
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"universev/internal/model"
 	"universev/pkg/filter"
@@ -56,10 +59,36 @@ func (r *FTWRepo) GetLogsPaginated(f filter.Params, p pagination.Params) ([]mode
 	return logs, total, err
 }
 
+// Submit menulis satu entri FTW manual.
+//
+// Sejak migrasi 000021 ftw_logs punya unique index (nik, tanggal, shift),
+// jadi Create polos akan gagal 500 pada submit kedua untuk kombinasi yang
+// sama. Perilaku yang benar adalah KOREKSI: entri terbaru menggantikan yang
+// lama, dan source-nya dikunci ke 'manual' supaya tarikan terjadwal
+// berikutnya tidak menimpanya kembali (lihat UpsertSynced).
 func (r *FTWRepo) Submit(rec *model.FTWRecord) error {
 	// Status/RestHours/CanWork are pre-computed by the handler/service
 	// using dynamic business rules. Do not recompute here with hardcoded values.
-	return r.db.Create(rec).Error
+	rec.Source = "manual"
+	if rec.SubmittedAt.IsZero() {
+		// Kolomnya DEFAULT CURRENT_TIMESTAMP di SQL, tapi GORM tetap
+		// mengirim nilai nol untuk field time.Time biasa sehingga default-nya
+		// tidak pernah terpakai — dan submitted_at adalah kunci pengurutan
+		// GetTodayLogs/GetLogsPaginated.
+		rec.SubmittedAt = time.Now()
+	}
+	return r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{
+			{Name: "employee_nik"}, {Name: "log_date"}, {Name: "shift"},
+		},
+		TargetWhere: clause.Where{Exprs: []clause.Expression{
+			clause.Expr{SQL: "employee_nik IS NOT NULL"},
+		}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"sleep_minutes", "sleep_formatted", "status", "rest_hours",
+			"can_work", "send_time", "submitted_at", "source",
+		}),
+	}).Create(rec).Error
 }
 
 func (r *FTWRepo) GetHistory(nik string, days int) ([]model.FTWRecord, error) {
@@ -88,4 +117,51 @@ func (r *FTWRepo) GetAllFiltered(f filter.Params) ([]model.FTWRecord, error) {
 
 	err := q.Order("ftw_logs.log_date DESC, employees.name ASC").Find(&logs).Error
 	return logs, err
+}
+
+// UpsertSynced menulis batch hasil penarikan terjadwal ke ftw_logs.
+//
+// Kunci konfliknya (employee_nik, log_date, shift) memakai unique index
+// PARSIAL dari migrasi 000021, jadi TargetWhere-nya wajib menyalin predikat
+// index tersebut — tanpa itu Postgres tidak bisa memilih index mana yang
+// dimaksud dan ON CONFLICT gagal.
+//
+// Klausa Where pada DO UPDATE menjaga entri manual: baris yang sudah ada
+// dengan source='manual' dibiarkan utuh, insert-nya lewat tanpa error.
+// Artinya operator yang mengoreksi lewat POST /api/ftw/submit tidak akan
+// ditimpa balik oleh tick berikutnya.
+//
+// Pemanggil WAJIB memastikan tidak ada dua baris dengan kunci sama di dalam
+// satu batch (query sumber sudah men-dedup lewat DISTINCT ON); satu perintah
+// INSERT ... ON CONFLICT tidak boleh menyentuh baris hasil yang sama dua kali.
+func (r *FTWRepo) UpsertSynced(recs []model.FTWRecord) (int, error) {
+	if len(recs) == 0 {
+		return 0, nil
+	}
+	res := r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{
+			{Name: "employee_nik"}, {Name: "log_date"}, {Name: "shift"},
+		},
+		TargetWhere: clause.Where{Exprs: []clause.Expression{
+			clause.Expr{SQL: "employee_nik IS NOT NULL"},
+		}},
+		Where: clause.Where{Exprs: []clause.Expression{
+			clause.Expr{SQL: "ftw_logs.source = ?", Vars: []interface{}{"sync"}},
+		}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"sleep_minutes", "sleep_formatted", "status", "rest_hours",
+			"can_work", "send_time", "submitted_at", "source_summary_id",
+		}),
+	}).CreateInBatches(recs, 200)
+
+	return int(res.RowsAffected), res.Error
+}
+
+// ListEmployeeNIKs mengembalikan seluruh NIK karyawan, dipakai worker sync
+// untuk menyaring baris sumber yang NIK-nya belum terdaftar di sini sebelum
+// menabrak pelanggaran foreign key.
+func (r *FTWRepo) ListEmployeeNIKs() ([]string, error) {
+	var niks []string
+	err := r.db.Table("employees").Where("nik IS NOT NULL AND nik <> ''").Pluck("nik", &niks).Error
+	return niks, err
 }

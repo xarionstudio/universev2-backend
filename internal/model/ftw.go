@@ -55,6 +55,11 @@ type FTWRecord struct {
 	SendTime    string    `json:"sendTime" gorm:"column:send_time"`
 	Date        string    `json:"date" gorm:"column:log_date"`
 	SubmittedAt time.Time `json:"submittedAt" gorm:"column:submitted_at"`
+	// Source membedakan input manual (POST /api/ftw/submit) dari hasil
+	// penarikan terjadwal. Upsert worker menolak menimpa baris 'manual'.
+	Source string `json:"source" gorm:"column:source;default:manual"`
+	// SourceSummaryID = summaries.id di database wearable; hanya penelusuran.
+	SourceSummaryID *int64 `json:"sourceSummaryId,omitempty" gorm:"column:source_summary_id"`
 }
 
 func (FTWRecord) TableName() string { return "ftw_logs" }

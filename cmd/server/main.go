@@ -103,6 +103,28 @@ func main() {
 		}
 	}
 
+	// Penarikan FTW terjadwal dari database wearable (public.summaries).
+	// Gagal konek ke sumber TIDAK boleh menjatuhkan server: FTW manual dan
+	// seluruh modul lain tetap harus jalan.
+	if db != nil && cfg.FTWSyncEnabled {
+		srcDB, err := database.NewFTWSourceDB(cfg)
+		if err != nil {
+			log.Printf("[Warning] Sinkronisasi FTW dimatikan: %v", err)
+		} else {
+			ftwSync := worker.NewFTWSyncWorker(
+				cfg,
+				repository.NewFTWSourceRepo(srcDB),
+				repository.NewFTWRepo(db),
+				repository.NewFTWSyncStateRepo(db),
+				repository.NewSettingsRepo(db),
+			)
+			ftwSync.Start()
+			defer ftwSync.Stop()
+		}
+	} else if db != nil {
+		log.Println("[Server] Sinkronisasi FTW nonaktif (FTW_SYNC_ENABLED=false).")
+	}
+
 	// Setup all API v1 routes with GORM DB
 	router.SetupRoutes(app, cfg, db, fpWorker)
 
