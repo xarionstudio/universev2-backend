@@ -85,6 +85,16 @@ func setupTestDB() *gorm.DB {
 		panic("Failed to auto-migrate: " + err.Error())
 	}
 
+	// AutoMigrate hanya membaca tag model, sehingga index PARSIAL dari
+	// migrasi 000027 tidak ikut terbentuk — dan tanpa index itu, ON CONFLICT
+	// bertarget di FTWRepo.Submit/UpsertSynced ditolak. Dibuat manual di sini
+	// supaya skema uji tidak menyimpang dari skema produksi.
+	if err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS uq_ftw_logs_nik_date_shift
+		ON ftw_logs (employee_nik, log_date, shift)
+		WHERE employee_nik IS NOT NULL`).Error; err != nil {
+		panic("Failed to create ftw_logs unique index: " + err.Error())
+	}
+
 	// Seed test user (angel@unggul.co.id / admin123)
 	now := time.Now()
 	nik := "503264133"

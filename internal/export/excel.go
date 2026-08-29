@@ -280,7 +280,6 @@ func parseRosterCSVWithValidation(data []byte, month string, empMap map[string]s
 	return schedules, validation, nil
 }
 
-
 func normalizeShiftCode(code string) string {
 	upper := strings.ToUpper(strings.TrimSpace(code))
 	switch upper {
@@ -786,7 +785,7 @@ func GenerateFTWExcel(records []model.FTWRecord) ([]byte, error) {
 			sleepMin = *rec.SleepMin
 		}
 		vals := []interface{}{
-			rec.Date, rec.NIK, rec.Name, rec.Dept, rec.Shift,
+			string(rec.Date), rec.NIK, rec.Name, rec.Dept, rec.Shift,
 			sleepMin, string(rec.St), canWork, rec.RestHours,
 		}
 		for colIdx, v := range vals {

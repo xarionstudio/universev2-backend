@@ -84,7 +84,7 @@ func (h *FitworkHandler) SubmitLog(c fiber.Ctx) error {
 	rec := &model.FTWRecord{
 		NIK: req.NIK, Shift: shift, SleepMin: req.SleepMin,
 		Sleep: req.Sleep, SendTime: req.SendTime,
-		Date: date,
+		Date: model.DateOnly(date),
 		St:   model.FTWStatus(eval.Status), RestHours: eval.RestHours, CanWork: eval.CanWork,
 	}
 	if err := h.repo.Submit(rec); err != nil {
