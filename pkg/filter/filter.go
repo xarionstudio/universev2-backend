@@ -66,6 +66,11 @@ type Options struct {
 	DeptColumn string
 	// MonthColumn is the column used for month exact match.
 	MonthColumn string
+	// NIKColumn overrides default "employee_nik". WAJIB table-qualified saat
+	// query men-join lebih dari satu tabel ber-kolom employee_nik (mis. jalur
+	// FTW yang join attendance_logs) — tanpa itu Postgres menolak: 42702
+	// "column reference employee_nik is ambiguous".
+	NIKColumn string
 }
 
 // Apply returns a *gorm.DB with all filter conditions applied.
@@ -106,7 +111,11 @@ func Apply(q *gorm.DB, p Params, opts Options) *gorm.DB {
 
 	// NIK filter (exact)
 	if p.NIK != "" {
-		conditions = append(conditions, "employee_nik = ?")
+		col := opts.NIKColumn
+		if col == "" {
+			col = "employee_nik"
+		}
+		conditions = append(conditions, col+" = ?")
 		args = append(args, p.NIK)
 	}
 

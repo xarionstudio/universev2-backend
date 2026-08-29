@@ -8,15 +8,17 @@ import (
 )
 
 // FtwEvaluate evaluates fit-to-work status based on sleep minutes.
-// Rules match frontend lib/data/ftw.ts:
 //
-//	>= 330 (5j30) → fit        : can work immediately
-//	300-329 (5j-5j29) → spare  : rest 1 hour, then can work
-//	240-299 (4j-4j59) → spare  : rest 2 hours, then can work
-//	< 240 (<4j) → pulang       : cannot work on this shift
-//	no log → belum              : no sleep log submitted
+//	>= 330 (5j30) → fit             : boleh langsung bekerja
+//	300-329 (5j-5j29) → istirahat   : diistirahatkan 1 jam, lalu boleh bekerja
+//	240-299 (4j-4j59) → istirahat   : diistirahatkan 2 jam, lalu boleh bekerja
+//	< 240 (<4j) → pulang            : tidak boleh bekerja shift ini
+//	no log → belum                  : belum mengirim log tidur
+//
+// "spare" TIDAK dihasilkan di sini — status turunan saat baca (fit + absen),
+// lihat ftw_repo.ftwRows.
 type FtwEval struct {
-	Status    string `json:"status"`    // "fit" | "spare" | "pulang" | "belum"
+	Status    string `json:"status"`    // "fit" | "istirahat" | "pulang" | "belum"
 	RestHours int    `json:"restHours"` // 0, 1, or 2
 	CanWork   bool   `json:"canWork"`
 }
@@ -88,10 +90,10 @@ func FtwEvaluateWithRules(sleepMin *int, rules FtwRules) FtwEval {
 		return FtwEval{Status: "fit", RestHours: 0, CanWork: true}
 	}
 	if *sleepMin >= rules.SleepSpare1h {
-		return FtwEval{Status: "spare", RestHours: 1, CanWork: true}
+		return FtwEval{Status: "istirahat", RestHours: 1, CanWork: true}
 	}
 	if *sleepMin >= rules.SleepSpare2h {
-		return FtwEval{Status: "spare", RestHours: 2, CanWork: true}
+		return FtwEval{Status: "istirahat", RestHours: 2, CanWork: true}
 	}
 	return FtwEval{Status: "pulang", RestHours: 0, CanWork: false}
 }

@@ -135,10 +135,11 @@ func (s *DisplayService) GetDisplayFTW() ([]DisplayFtwRow, error) {
 	}
 
 	ftwTone := map[string]struct{ tone, label string }{
-		"pulang": {"danger", "Dipulangkan"},
-		"spare":  {"warning", "Spare"},
-		"belum":  {"warning", "Belum lapor"},
-		"fit":    {"success", "Fit"},
+		"pulang":    {"danger", "Dipulangkan"},
+		"istirahat": {"warning", "Diistirahatkan"},
+		"spare":     {"success", "Spare"},
+		"belum":     {"warning", "Belum lapor"},
+		"fit":       {"success", "Fit"},
 	}
 
 	result := make([]DisplayFtwRow, 0)
@@ -164,8 +165,10 @@ func (s *DisplayService) GetDisplayFTW() ([]DisplayFtwRow, error) {
 		switch l.St {
 		case "pulang":
 			note = "Tidur < 4 jam — dipulangkan, butuh penggantian"
+		case "istirahat":
+			note = "Diistirahatkan — istirahat dulu sebelum boleh bekerja"
 		case "spare":
-			note = "Spare — istirahat sebelum boleh bekerja"
+			note = "Absen & tidur aman — boleh mengoperasikan unit"
 		case "belum":
 			note = "Belum mengirim log — hubungi sebelum shift"
 		case "fit":

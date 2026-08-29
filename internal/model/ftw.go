@@ -47,11 +47,18 @@ func firstTen(s string) string {
 
 type FTWStatus string
 
+// Empat status TERSIMPAN dihitung murni dari jam tidur saat submit;
+// "spare" TIDAK pernah disimpan — ia status TURUNAN saat baca:
+// fit + punya data absen (hadir/terlambat) pada tanggal log = spare,
+// artinya operator boleh mengoperasikan unit (lihat ftw_repo.ftwRows).
+// Revisi istilah 29 Agu 2026: band kurang tidur (dulu "spare") kini
+// "istirahat" (label UI: Diistirahatkan) — migrasi 000028.
 const (
-	FTWStatusFit    FTWStatus = "fit"
-	FTWStatusSpare  FTWStatus = "spare"
-	FTWStatusPulang FTWStatus = "pulang"
-	FTWStatusBelum  FTWStatus = "belum"
+	FTWStatusFit       FTWStatus = "fit"
+	FTWStatusSpare     FTWStatus = "spare"
+	FTWStatusIstirahat FTWStatus = "istirahat"
+	FTWStatusPulang    FTWStatus = "pulang"
+	FTWStatusBelum     FTWStatus = "belum"
 )
 
 // Note: Sleep thresholds are now dynamic from business_rules table
@@ -75,10 +82,10 @@ func EvaluateFTW(sleepMin *int) FTWEval {
 		return FTWEval{Status: FTWStatusFit, RestHours: 0, CanWork: true}
 	}
 	if m >= 300 {
-		return FTWEval{Status: FTWStatusSpare, RestHours: 1, CanWork: true}
+		return FTWEval{Status: FTWStatusIstirahat, RestHours: 1, CanWork: true}
 	}
 	if m >= 240 {
-		return FTWEval{Status: FTWStatusSpare, RestHours: 2, CanWork: true}
+		return FTWEval{Status: FTWStatusIstirahat, RestHours: 2, CanWork: true}
 	}
 	return FTWEval{Status: FTWStatusPulang, RestHours: 0, CanWork: false}
 }

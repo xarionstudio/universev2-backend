@@ -41,7 +41,8 @@ func TestFTWEndpoints(t *testing.T) {
 	})
 
 	// Klasifikasi jam tidur — server yang menghitung st/restHours/canWork:
-	// 300-329 spare+1j, 240-299 spare+2j, <240 pulang, >=330 fit.
+	// 300-329 istirahat+1j, 240-299 istirahat+2j, <240 pulang, >=330 fit.
+	// "spare" TIDAK pernah keluar dari submit — ia turunan saat baca.
 	t.Run("submit classifies per sleep band", func(t *testing.T) {
 		cases := []struct {
 			sleepMin  int
@@ -50,10 +51,10 @@ func TestFTWEndpoints(t *testing.T) {
 			wantCanWk bool
 		}{
 			{345, "fit", 0, true},
-			{329, "spare", 1, true},
-			{300, "spare", 1, true},
-			{299, "spare", 2, true},
-			{240, "spare", 2, true},
+			{329, "istirahat", 1, true},
+			{300, "istirahat", 1, true},
+			{299, "istirahat", 2, true},
+			{240, "istirahat", 2, true},
 			{239, "pulang", 0, false},
 		}
 		for _, tc := range cases {
@@ -116,6 +117,80 @@ func TestFTWEndpoints(t *testing.T) {
 		}
 		if !found {
 			t.Error("submitted log for 503264133 not returned by /ftw/today")
+		}
+	})
+
+	// Derivasi "spare": fit + punya data absen (hadir/terlambat) pada tanggal
+	// log → dibaca sebagai spare. Nilai TERSIMPAN tetap "fit" (respons submit
+	// membuktikannya), derivasi terjadi di jalur baca.
+	t.Run("fit with attendance reads as spare", func(t *testing.T) {
+		// 1. catat kehadiran hari ini
+		body, _ := json.Marshal(map[string]interface{}{"nik": "503264133"})
+		req := httptest.NewRequest("POST", "/api/attendance/checkin", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, _ := app.Test(req)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("checkin: expected 201, got %d", resp.StatusCode)
+		}
+
+		// 2. submit tidur cukup — respons submit tetap "fit" (band tidur murni)
+		body, _ = json.Marshal(map[string]interface{}{"nik": "503264133", "sleepMin": 345, "shift": "pagi"})
+		req = httptest.NewRequest("POST", "/api/ftw/submit", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, _ = app.Test(req)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("submit: expected 201, got %d", resp.StatusCode)
+		}
+		var subEnv struct {
+			Data struct {
+				St string `json:"st"`
+			} `json:"data"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&subEnv)
+		if subEnv.Data.St != "fit" {
+			t.Errorf("submit response should stay sleep-band 'fit', got %q", subEnv.Data.St)
+		}
+
+		// 3. jalur baca menurunkannya jadi "spare"
+		req = httptest.NewRequest("GET", "/api/ftw/today", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, _ = app.Test(req)
+		var env struct {
+			Data struct {
+				Items []struct {
+					NIK string `json:"nik"`
+					St  string `json:"st"`
+				} `json:"items"`
+			} `json:"data"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&env)
+		got := ""
+		for _, it := range env.Data.Items {
+			if it.NIK == "503264133" {
+				got = it.St
+			}
+		}
+		if got != "spare" {
+			t.Errorf("fit + hadir should read as 'spare', got %q", got)
+		}
+	})
+
+	// Regresi filter NIK: join attendance_logs membuat employee_nik ambigu
+	// bila kondisi filter tidak table-qualified (dulu 500 di jalur ini —
+	// dipicu halaman FTW History saat memilih operator).
+	t.Run("nik filter with date range works after attendance join", func(t *testing.T) {
+		for _, url := range []string{
+			"/api/ftw/history?nik=503264133&date_from=2026-01-01&date_to=2026-12-31",
+			"/api/ftw/today?nik=503264133",
+		} {
+			req := httptest.NewRequest("GET", url, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			resp, _ := app.Test(req)
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("%s: expected 200, got %d", url, resp.StatusCode)
+			}
 		}
 	})
 }

@@ -27,16 +27,29 @@ type ftwJoinResult struct {
 	model.FTWRecord
 	EmpName string `gorm:"column:emp_name"`
 	EmpDept string `gorm:"column:emp_dept"`
+	AttSt   string `gorm:"column:att_st"`
 }
 
-const ftwJoinSelect = "ftw_logs.*, employees.name AS emp_name, employees.dept AS emp_dept"
+const ftwJoinSelect = "ftw_logs.*, employees.name AS emp_name, employees.dept AS emp_dept, att.status AS att_st"
 
+// Join absensi pada (nik, tanggal log) — unik sejak migrasi 000019, jadi
+// hasilnya paling banyak satu baris; dasarnya derivasi status "spare".
+const ftwAttJoin = "LEFT JOIN attendance_logs att ON att.employee_nik = ftw_logs.employee_nik AND att.attendance_date = ftw_logs.log_date"
+
+// ftwRows menyalin hasil join ke record + MENURUNKAN status "spare":
+// fit yang PUNYA data absen (hadir/terlambat) pada tanggal itu berarti boleh
+// mengoperasikan unit → "spare". Nilai tersimpan tetap "fit" — absensi bisa
+// datang setelah submit, jadi derivasi wajib saat baca, bukan saat tulis.
 func ftwRows(results []ftwJoinResult) []model.FTWRecord {
 	logs := make([]model.FTWRecord, len(results))
 	for i, res := range results {
 		rec := res.FTWRecord
 		rec.Name = res.EmpName
 		rec.Dept = res.EmpDept
+		if rec.St == model.FTWStatusFit &&
+			(res.AttSt == "hadir" || res.AttSt == "terlambat") {
+			rec.St = model.FTWStatusSpare
+		}
 		logs[i] = rec
 	}
 	return logs
@@ -48,6 +61,7 @@ func (r *FTWRepo) GetTodayLogs(date string) ([]model.FTWRecord, error) {
 	err := r.db.Table("ftw_logs").
 		Select(ftwJoinSelect).
 		Joins("LEFT JOIN employees ON ftw_logs.employee_nik = employees.nik").
+		Joins(ftwAttJoin).
 		Where("ftw_logs.log_date = ?", date).
 		Order("ftw_logs.submitted_at DESC").
 		Scan(&results).Error
@@ -65,15 +79,11 @@ func (r *FTWRepo) GetLogsPaginated(f filter.Params, p pagination.Params) ([]mode
 
 	q := r.db.Model(&model.FTWRecord{}).
 		Select(ftwJoinSelect).
-		Joins("LEFT JOIN employees ON ftw_logs.employee_nik = employees.nik")
+		Joins("LEFT JOIN employees ON ftw_logs.employee_nik = employees.nik").
+		Joins(ftwAttJoin)
 
 	// Apply shared filter (NIK handled as employee_nik via filter.Apply)
-	q = filter.Apply(q, f, filter.Options{
-		SearchColumns: []string{"employees.name", "ftw_logs.employee_nik"},
-		DateColumn:    "ftw_logs.log_date",
-		StatusColumn:  "ftw_logs.status",
-		DeptColumn:    "employees.dept",
-	})
+	q = applyFtwFilter(q, f)
 
 	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -120,11 +130,37 @@ func (r *FTWRepo) Submit(rec *model.FTWRecord) error {
 	}).Create(rec).Error
 }
 
+// applyFtwFilter memasang filter bersama; status "fit"/"spare" TIDAK bisa
+// difilter kolom tersimpan (spare = turunan fit+absen), jadi keduanya
+// diterjemahkan ke kondisi join absensi.
+func applyFtwFilter(q *gorm.DB, f filter.Params) *gorm.DB {
+	derived := f.Status == "fit" || f.Status == "spare"
+	st := f.Status
+	if derived {
+		f.Status = ""
+	}
+	q = filter.Apply(q, f, filter.Options{
+		SearchColumns: []string{"employees.name", "ftw_logs.employee_nik"},
+		DateColumn:    "ftw_logs.log_date",
+		StatusColumn:  "ftw_logs.status",
+		DeptColumn:    "employees.dept",
+		/* join attendance_logs membuat employee_nik ambigu — wajib qualified */
+		NIKColumn: "ftw_logs.employee_nik",
+	})
+	if st == "spare" {
+		q = q.Where("ftw_logs.status = ? AND att.status IN ('hadir','terlambat')", string(model.FTWStatusFit))
+	} else if st == "fit" {
+		q = q.Where("ftw_logs.status = ? AND (att.status IS NULL OR att.status NOT IN ('hadir','terlambat'))", string(model.FTWStatusFit))
+	}
+	return q
+}
+
 func (r *FTWRepo) GetHistory(nik string, days int) ([]model.FTWRecord, error) {
 	var results []ftwJoinResult
 	q := r.db.Table("ftw_logs").
 		Select(ftwJoinSelect).
 		Joins("LEFT JOIN employees ON ftw_logs.employee_nik = employees.nik").
+		Joins(ftwAttJoin).
 		Where("ftw_logs.employee_nik = ?", nik).
 		Order("ftw_logs.log_date DESC")
 	if days > 0 {
@@ -141,14 +177,10 @@ func (r *FTWRepo) GetAllFiltered(f filter.Params) ([]model.FTWRecord, error) {
 	var results []ftwJoinResult
 	q := r.db.Model(&model.FTWRecord{}).
 		Select(ftwJoinSelect).
-		Joins("LEFT JOIN employees ON ftw_logs.employee_nik = employees.nik")
+		Joins("LEFT JOIN employees ON ftw_logs.employee_nik = employees.nik").
+		Joins(ftwAttJoin)
 
-	q = filter.Apply(q, f, filter.Options{
-		SearchColumns: []string{"employees.name", "ftw_logs.employee_nik"},
-		DateColumn:    "ftw_logs.log_date",
-		StatusColumn:  "ftw_logs.status",
-		DeptColumn:    "employees.dept",
-	})
+	q = applyFtwFilter(q, f)
 
 	err := q.Order("ftw_logs.log_date DESC, employees.name ASC").Scan(&results).Error
 	if err != nil {

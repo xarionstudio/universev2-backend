@@ -25,11 +25,12 @@ type DashboardSummary struct {
 		Off       int `json:"off"`
 	} `json:"attendance"`
 	FTW struct {
-		Total  int `json:"total"`
-		Fit    int `json:"fit"`
-		Spare  int `json:"spare"`
-		Pulang int `json:"pulang"`
-		Belum  int `json:"belum"`
+		Total     int `json:"total"`
+		Fit       int `json:"fit"`
+		Spare     int `json:"spare"`
+		Istirahat int `json:"istirahat"`
+		Pulang    int `json:"pulang"`
+		Belum     int `json:"belum"`
 	} `json:"ftw"`
 	Fleet struct {
 		Total     int `json:"total"`

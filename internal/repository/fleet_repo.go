@@ -308,14 +308,17 @@ func (r *FleetRepo) AutoAllocate(date, shift string) error {
 	// KETIGANYA terpenuhi pada tanggal alokasi:
 	//   1. kompetensi Type EGI cocok & belum kedaluwarsa (dicek di loop),
 	//   2. PUNYA data hadir     — attendance_logs berstatus hadir/terlambat,
-	//   3. PUNYA data Jam Tidur — baris FTW berstatus fit/spare.
+	//   3. PUNYA data Jam Tidur — baris FTW berstatus fit/istirahat
+	//      (istirahat = kurang tidur 4j-5j29, TETAP layak setelah istirahat
+	//      1-2 jam — keputusan user 29 Agu 2026; "spare" tidak pernah
+	//      tersimpan, ia status turunan fit+hadir saat baca).
 	// Ketiadaan data dihitung TIDAK layak — dulu operator tanpa baris FTW
 	// lolos diam-diam dan kehadiran tidak dicek sama sekali.
 	ftwFit := make(map[string]bool)
 	var ftwLogs []model.FTWRecord
 	r.db.Select("employee_nik, status").Where("log_date = ?", date).Find(&ftwLogs)
 	for _, l := range ftwLogs {
-		if l.St == model.FTWStatusFit || l.St == model.FTWStatusSpare {
+		if l.St == model.FTWStatusFit || l.St == model.FTWStatusIstirahat {
 			ftwFit[l.NIK] = true
 		}
 	}
@@ -448,9 +451,31 @@ func (r *FleetRepo) SaveAllocation(date, shift string, units map[string]string) 
 	return nil
 }
 
+// egiTypeSet = Type EGI kanonik (kosakata master_egi_types & kompetensi
+// SIMPER operator). Dipakai guard idempoten typeiEgi.
+var egiTypeSet = map[string]bool{
+	"BUS": true, "COMPACTOR": true, "D6-D85SS": true, "D8-155": true,
+	"D9-375": true, "DRILL": true, "FUEL TRUCK": true, "GRADER": true,
+	"HD 465 / 773": true, "HD 785 / 777": true, "LIGHT VEHICLE": true,
+	"MANHAUL": true, "PC 1200": true, "PC 1250": true, "PC 200": true,
+	"PC 2000": true, "PC 2600": true, "PC 350": true, "PC 470": true,
+	"PC 6020": true, "PC 870": true, "SANY SYZ 440": true,
+	"SCANIA P410": true, "SKT105": true, "SKT130": true, "SPARE": true,
+	"SUPPORT TRUCK": true, "VOLVO": true, "WATER TRUCK": true,
+}
+
 // typeiEgi maps unit EGI model to competency class name (same logic as FE typeOfEgi)
+//
+// IDEMPOTEN: nilai yang SUDAH Type EGI kanonik dikembalikan apa adanya —
+// form Database Unit kini menyimpan Type EGI langsung ke kolom egi
+// (29 Agu 2026), dan tanpa guard ini "GRADER"/"BUS"/"DRILL"/"SUPPORT TRUCK"
+// jatuh ke fallback "SPARE" sehingga unitnya tidak pernah cocok dengan
+// kompetensi operator mana pun. Baris lama ber-model mentah tetap heuristik.
 func typeiEgi(egi string) string {
-	e := egi
+	e := strings.ToUpper(strings.TrimSpace(egi))
+	if egiTypeSet[e] {
+		return e
+	}
 	switch {
 	case containsAny(e, "WT", "-WT", "SYM3256", "FM260"):
 		return "WATER TRUCK"

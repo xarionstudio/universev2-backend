@@ -427,8 +427,8 @@ func (s *PrestasiService) simulateDay(dateStr string, emps []model.Employee, all
 		if r.SleepMin >= rules.SleepMinGreat {
 			pts += rules.PtsSleep
 		}
-		// Spare: base points only (no ontime/sleep bonus)
-		if r.FtwStatus == "spare" {
+		// Diistirahatkan (kurang tidur): poin dasar saja, tanpa bonus
+		if r.FtwStatus == "istirahat" {
 			pts = rules.PtsBase
 		}
 
@@ -509,7 +509,7 @@ func (s *PrestasiService) simulateDay(dateStr string, emps []model.Employee, all
 			if cover.SleepMin >= rules.SleepMinGreat {
 				pts += rules.PtsSleep
 			}
-			if cover.FtwStatus == "spare" {
+			if cover.FtwStatus == "istirahat" {
 				pts = rules.PtsBase + rules.PtsCover
 			}
 

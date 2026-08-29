@@ -46,11 +46,12 @@ type DashboardSummary struct {
 		Off       int `json:"off"`
 	} `json:"attendance"`
 	FTW struct {
-		Total  int `json:"total"`
-		Fit    int `json:"fit"`
-		Spare  int `json:"spare"`
-		Pulang int `json:"pulang"`
-		Belum  int `json:"belum"`
+		Total     int `json:"total"`
+		Fit       int `json:"fit"`
+		Spare     int `json:"spare"`
+		Istirahat int `json:"istirahat"`
+		Pulang    int `json:"pulang"`
+		Belum     int `json:"belum"`
 	} `json:"ftw"`
 	Fleet struct {
 		Total     int `json:"total"`
@@ -110,6 +111,8 @@ func (s *DashboardService) GetSummary(date string) (*DashboardSummary, error) {
 				summary.FTW.Fit++
 			case model.FTWStatusSpare:
 				summary.FTW.Spare++
+			case model.FTWStatusIstirahat:
+				summary.FTW.Istirahat++
 			case model.FTWStatusPulang:
 				summary.FTW.Pulang++
 			case model.FTWStatusBelum:
