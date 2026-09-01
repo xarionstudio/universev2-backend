@@ -87,8 +87,9 @@ func (r *EmployeeRepo) Create(emp *model.Employee) error {
 		"simper": emp.Simper, "status": emp.Status, "company": emp.Company,
 		"equip_type": emp.Equip, "join_date": nullIfEmpty(emp.Join),
 		"exp_date": nullIfEmpty(emp.Exp), "license_type": emp.License,
-		"mcu_status": emp.MCU, "med_history": emp.Medis, "blood_type": emp.Blood,
-		"bpjs_no": emp.BPJS, "mess_name": emp.Mess, "room_no": emp.Kamar,
+		"mcu_status": emp.MCU, "med_history": emp.Medis, "med_monitor": emp.MedMonitor,
+		"blood_type": emp.Blood,
+		"bpjs_no":    emp.BPJS, "mess_name": emp.Mess, "room_no": emp.Kamar,
 		"phone": emp.HP, "emergency_contact": emp.Emergency, "photo_url": emp.Foto,
 		"simper_exp": nullIfEmpty(emp.SimperExp),
 	}
@@ -113,7 +114,8 @@ func (r *EmployeeRepo) Update(nik string, emp *model.Employee) error {
 		"status": emp.Status, "company": emp.Company, "equip_type": emp.Equip,
 		"join_date": nullIfEmpty(emp.Join), "exp_date": nullIfEmpty(emp.Exp),
 		"license_type": emp.License, "mcu_status": emp.MCU,
-		"med_history": emp.Medis, "blood_type": emp.Blood, "bpjs_no": emp.BPJS,
+		"med_history": emp.Medis, "med_monitor": emp.MedMonitor,
+		"blood_type": emp.Blood, "bpjs_no": emp.BPJS,
 		"mess_name": emp.Mess, "room_no": emp.Kamar, "phone": emp.HP,
 		"emergency_contact": emp.Emergency, "photo_url": emp.Foto,
 	}

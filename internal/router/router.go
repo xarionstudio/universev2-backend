@@ -112,21 +112,20 @@ func SetupRoutes(app *fiber.App, cfg *config.Config, db *gorm.DB, fpWorker *work
 	// Roster module
 	rosterGroup := protected.Group("/rosters", rbac.RequirePermission("roster", "view"))
 	rosterGroup.Get("/", rosterH.GetRosters)
-	rosterGroup.Get("/:key/export", rosterH.ExportRoster)
-	rosterGroup.Get("/:key/detail", rosterH.GetRosterDetail)
-	rosterGroup.Post("/upload", rbac.RequirePermission("roster", "manage"), rosterH.UploadRoster)
-
+	/* Route statis SEBELUM /:key/... agar tidak tertangkap sebagai key. */
+	rosterGroup.Get("/template", rbac.RequirePermission("roster", "manage"), rosterH.DownloadTemplate)
 	rosterGroup.Get("/codes", rosterH.GetShiftCodes)
-	rosterGroup.Get("/revisions", rosterH.GetRevisions)
 	rosterGroup.Get("/revisions/codes", rosterH.GetRevisionCodes)
+	rosterGroup.Get("/revisions", rosterH.GetRevisions)
 	rosterGroup.Post("/revisions/batch", rbac.RequirePermission("roster", "manage"), rosterH.SubmitBatchRevision)
 	rosterGroup.Delete("/revisions/:id", rbac.RequirePermission("roster", "manage"), rosterH.DeleteRevision)
-
 	rosterGroup.Put("/approvals/:id/approve", rbac.RequirePermission("roster", "manage"), rosterH.ApproveRevision)
 	rosterGroup.Patch("/approvals/:id/note", rbac.RequirePermission("roster", "manage"), rosterH.ApproveRevisionWithNote)
 	rosterGroup.Put("/approvals/:id/reject", rbac.RequirePermission("roster", "manage"), rosterH.RejectRevision)
-
 	rosterGroup.Get("/attendance", rosterH.GetAttendance)
+	rosterGroup.Post("/upload", rbac.RequirePermission("roster", "manage"), rosterH.UploadRoster)
+	rosterGroup.Get("/:key/export", rosterH.ExportRoster)
+	rosterGroup.Get("/:key/detail", rosterH.GetRosterDetail)
 
 	// Standalone Attendance module
 	attGroup := protected.Group("/attendance", rbac.RequirePermission("roster", "view"))

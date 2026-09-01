@@ -186,35 +186,144 @@ func deriveShiftCodeForClock(clock string) string {
 }
 
 // scanState adalah bagian baris absen yang bisa berubah karena satu scan
-// fingerprint. Dipisah sebagai struct murni supaya logika keputusan
-// FIRST/LAST bisa diuji tanpa database.
+// fingerprint. Dipisah sebagai struct murni supaya logika keputusan jendela
+// shift bisa diuji tanpa database.
 type scanState struct {
 	Code string // kode shift (D/N hasil derivasi, atau kode roster dari SyncAttendanceBoard)
 	In   string // jam scan paling awal "HH:MM" ("" = belum ada scan)
 	InM  string // mesin yang mencatat In
-	Out  string // jam scan paling akhir "HH:MM" ("" = belum ada >= 2 scan berbeda)
+	Out  string // jam scan paling akhir "HH:MM" ("" = belum ada checkout sah)
 	OutM string // mesin yang mencatat Out
 	St   string // status ("hadir", "belum", dst)
 }
 
-// applyScanFirstLast melipat satu scan (jam "HH:MM" + label mesin) ke state
-// baris absen dengan semantik FIRST/LAST:
-//   - In  = scan paling awal pada hari itu
-//   - Out = scan paling akhir pada hari itu; hanya terisi bila ada >= 2 scan
-//     dengan menit berbeda (satu scan saja belum berarti pulang)
+// ── Jendela shift (aturan user 1 Sep 2026) ───────────────────────────────────
 //
-// Fingerprint worker tidak pernah menghapus memori mesin, jadi tiap tarikan
-// memuat ulang SELURUH log lama. Karena itu fungsi ini idempoten (scan yang
-// menitnya sama dengan In/Out yang tercatat = no-op) dan tidak bergantung
-// urutan kedatangan: memproses himpunan scan yang sama dalam urutan apa pun
-// selalu berakhir pada In = min, Out = max.
+//	D (day-family): check-in mulai 04:00; di atas 06:00 = terlambat (tetap
+//	  check-in selama < 18:00). Check-out MINIMAL 18:00 pada hari yang sama —
+//	  scan di antara check-in dan 18:00 adalah scan tengah hari, bukan pulang.
+//	N (nightshift): check-in mulai 16:00; di atas 18:00 = terlambat.
+//	  Check-out MINIMAL 06:00 pada HARI BERIKUTNYA — scan [06:00,16:00) pagi
+//	  esoknya digiring attributeScan ke baris kemarin.
 //
-// Nilai balik kedua = true bila ada field yang berubah (perlu disimpan ke DB).
+// Ambang terlambatnya sendiri ada di isLateShift (dipakai SyncAttendanceBoard).
+
+func isNightCode(code string) bool {
+	return strings.EqualFold(strings.TrimSpace(code), "N")
+}
+
+// clockAtLeast: t >= ref (keduanya "HH:MM").
+func clockAtLeast(t, ref string) bool {
+	return t == ref || laterThan(t, ref)
+}
+
+// attributeScan memilih baris absen untuk satu scan: 0 = tanggal scan,
+// -1 = kemarin (checkout nightshift). Scan pagi [06:00,16:00) milik checkout
+// N kemarin dan MENANG atas tafsir "check-in terlambat hari ini" — pulang
+// shift malam terjadi tiap pagi, sedangkan roster N lalu kerja pagi esoknya
+// praktis tidak ada.
+//
+// HANYA kode ROSTER kemarin yang dipercaya — bukan kode baris absen hasil
+// derivasi. Fallback ke kode baris pernah dicoba dan menimbulkan kaskade
+// baris phantom yang bergantung urutan proses scan (temuan review 1 Sep):
+// pekerja malam TANPA roster memakai lipatan FIRST/LAST lama yang bebas
+// urutan, bukan jendela shift.
+func attributeScan(clock, rosterYesterday string) int {
+	if isNightCode(rosterYesterday) &&
+		clockAtLeast(clock, "06:00") && laterThan("16:00", clock) {
+		return -1
+	}
+	return 0
+}
+
+// applyScanShiftAware melipat satu scan ke state baris dengan jendela shift.
+//
+//	nightCheckout=true  → baris N kemarin: Out = scan PALING AKHIR di jendela
+//	                      [06:00,16:00) pagi ini (atribusi menjamin rentangnya).
+//	nightCheckout=false → baris hari ini:
+//	  N          : In = scan paling awal >= 16:00; scan lain diabaikan.
+//	  day-family : In = scan paling awal di [04:00,18:00);
+//	               Out = scan paling akhir >= 18:00; scan < 04:00 diabaikan.
+//
+// Worker fingerprint mereplay SELURUH log mesin tiap tarikan, jadi fungsi ini
+// idempoten dan bebas urutan: himpunan scan yang sama, urutan apa pun, selalu
+// berakhir pada In = min(jendela-in), Out = max(jendela-out).
+// rosterCode "" berarti tidak ber-roster: pakai kode baris; masih kosong juga
+// → derivasi D/N dari jam scan.
+func applyScanShiftAware(cur scanState, rosterCode, clock, machine string, nightCheckout bool) (scanState, bool) {
+	next := cur
+
+	setIn := func() (scanState, bool) {
+		if cur.In == "" || laterThan(cur.In, clock) {
+			next.In, next.InM = clock, machine
+			next.St = "hadir"
+			return next, true
+		}
+		return next, false
+	}
+	setOut := func() (scanState, bool) {
+		if cur.Out == "" || laterThan(clock, cur.Out) {
+			next.Out, next.OutM = clock, machine
+			if next.St == "" {
+				next.St = "hadir"
+			}
+			return next, true
+		}
+		return next, false
+	}
+
+	if nightCheckout {
+		if next.Code == "" {
+			next.Code = "N"
+		}
+		// EARLIEST menang: pekerja malam badge sekali saat pulang pagi; scan
+		// yang datang belakangan di jendela ini (mis. 15:30 — datang awal
+		// untuk shift N berikutnya) tidak boleh menimpa checkout sahnya.
+		if cur.Out == "" || laterThan(cur.Out, clock) {
+			next.Out, next.OutM = clock, machine
+			if next.St == "" {
+				next.St = "hadir"
+			}
+			return next, true
+		}
+		return next, false
+	}
+
+	// Jendela shift HANYA untuk yang ber-roster. Tanpa roster kita tidak tahu
+	// shift sebenarnya — kode derivasi jam scan "lengket" pada scan pertama
+	// yang kebetulan diproses membuat hasil bergantung urutan (temuan review
+	// 1 Sep: baris N phantom permanen). Pekerja tanpa roster memakai lipatan
+	// FIRST/LAST lama (applyScanFirstLast) lewat RecordScanWithTimestamp.
+	code := strings.TrimSpace(rosterCode)
+	if next.Code == "" {
+		next.Code = code
+	}
+
+	if isNightCode(code) {
+		if !clockAtLeast(clock, "16:00") {
+			return next, false
+		}
+		return setIn()
+	}
+
+	switch {
+	case !clockAtLeast(clock, "04:00"):
+		return next, false
+	case laterThan("18:00", clock):
+		return setIn()
+	default:
+		return setOut()
+	}
+}
+
+// applyScanFirstLast: lipatan FIRST/LAST untuk pekerja TANPA roster — In =
+// scan paling awal, Out = scan paling akhir (>= 2 scan berbeda), kode D/N
+// diderivasi ulang dari In supaya bebas urutan kedatangan. Jendela shift
+// tidak berlaku di sini: aturan 1 Sep 2026 eksplisit untuk "yang terjadwal"
+// (ber-roster D/N); tanpa roster, shift sebenarnya tidak diketahui.
 func applyScanFirstLast(cur scanState, clock, machine string) (scanState, bool) {
 	next := cur
 
-	// Scan yang menitnya sama dengan In/Out adalah scan yang sama yang datang
-	// lagi pada tarikan berikutnya — tidak ada yang baru untuk dicatat.
 	if (cur.In != "" && clock == cur.In) || (cur.Out != "" && clock == cur.Out) {
 		return next, false
 	}
@@ -222,9 +331,6 @@ func applyScanFirstLast(cur scanState, clock, machine string) (scanState, bool) 
 	setIn := func(t, m string) {
 		next.In = t
 		next.InM = m
-		// In berubah -> derivasi ulang shift D/N dari scan paling awal supaya
-		// hasil akhir tidak tergantung urutan kedatangan scan. Kode roster
-		// (R, STB, dst) yang ditulis SyncAttendanceBoard tidak disentuh.
 		if next.Code == "" || next.Code == "D" || next.Code == "N" {
 			next.Code = deriveShiftCodeForClock(t)
 		}
@@ -236,14 +342,9 @@ func applyScanFirstLast(cur scanState, clock, machine string) (scanState, bool) 
 
 	switch {
 	case cur.In == "" && cur.Out == "":
-		// Belum ada scan sama sekali (baris baru, atau baris "belum" hasil
-		// sync papan absen dari roster): scan pertama menjadi In.
 		setIn(clock, machine)
 		next.St = "hadir"
 	case cur.In == "":
-		// Data lama: hanya Out yang terisi (mis. checkout manual tanpa
-		// checkin). Out lama + scan baru = dua scan berbeda; yang lebih awal
-		// menjadi In, yang lebih akhir menjadi Out.
 		if laterThan(cur.Out, clock) {
 			setIn(clock, machine)
 		} else {
@@ -253,9 +354,6 @@ func applyScanFirstLast(cur scanState, clock, machine string) (scanState, bool) 
 		next.St = "hadir"
 	case cur.Out == "":
 		if laterThan(cur.In, clock) {
-			// Scan lebih awal dari In: In lama ternyata bukan scan pertama.
-			// In lama tetap tercatat sebagai scan paling akhir sejauh ini,
-			// jadi dipromosikan menjadi Out (sudah ada 2 scan berbeda).
 			setOut(cur.In, cur.InM)
 			setIn(clock, machine)
 		} else {
@@ -264,16 +362,29 @@ func applyScanFirstLast(cur scanState, clock, machine string) (scanState, bool) 
 	default:
 		switch {
 		case laterThan(cur.In, clock):
-			setIn(clock, machine) // scan lebih awal dari In -> In baru
+			setIn(clock, machine)
 		case laterThan(clock, cur.Out):
-			setOut(clock, machine) // scan lebih akhir dari Out -> Out baru
+			setOut(clock, machine)
 		default:
-			// Scan di antara In dan Out: sudah terwakili oleh pasangan
-			// FIRST/LAST yang ada, tidak mengubah apa pun.
 			return next, false
 		}
 	}
 	return next, true
+}
+
+// invalidShiftTimes menilai jam TERSIMPAN terhadap jendela shift. Nilai di
+// luar jendela (mis. checkout 17:16 pada shift D — warisan logika FIRST/LAST
+// lama) dibersihkan SyncAttendanceBoard; scan sahnya menempati kolom kembali
+// lewat replay worker dengan aturan baru.
+func invalidShiftTimes(code, in, out string) (badIn, badOut bool) {
+	if isNightCode(code) {
+		badIn = in != "" && !clockAtLeast(in, "16:00")
+		badOut = out != "" && (!clockAtLeast(out, "06:00") || clockAtLeast(out, "16:00"))
+		return
+	}
+	badIn = in != "" && (!clockAtLeast(in, "04:00") || clockAtLeast(in, "18:00"))
+	badOut = out != "" && !clockAtLeast(out, "18:00")
+	return
 }
 
 // RecordScanWithTimestamp mencatat satu scan fingerprint dengan semantik
@@ -292,22 +403,65 @@ func isUniqueViolationErr(err error) bool {
 		strings.Contains(msg, "UNIQUE constraint failed")
 }
 
+// rosterCodeFor mengambil kode shift roster (nik, tanggal); berkas roster
+// terbaru menang — selaras SyncAttendanceBoard. "" = tidak ber-roster.
+func (r *AttendanceRepo) rosterCodeFor(nik, date string) string {
+	var code string
+	r.db.Table("roster_schedules").
+		Select("shift_code").
+		Where("employee_nik = ? AND schedule_date = ?", nik, date).
+		Order("roster_file_id DESC").
+		Limit(1).
+		Scan(&code)
+	return strings.TrimSpace(code)
+}
+
+// RecordScanWithTimestamp mencatat satu scan fingerprint. Baris ber-ROSTER
+// dilipat dengan jendela shift (applyScanShiftAware) dan scan pagi digiring
+// attributeScan ke baris N kemarin; baris tanpa roster memakai lipatan
+// FIRST/LAST lama (applyScanFirstLast). Kedua jalur idempoten — worker
+// mereplay seluruh log mesin tiap tarikan.
 func (r *AttendanceRepo) RecordScanWithTimestamp(nik, machine string, timestamp time.Time) (*model.AttendanceRow, error) {
 	dateStr := timestamp.Format("2006-01-02")
 	timeStr := timestamp.Format("15:04")
+
+	// Atribusi: scan pagi milik checkout N kemarin (roster saja — lihat
+	// attributeScan), selainnya milik hari ini.
+	yesterday := timestamp.AddDate(0, 0, -1).Format("2006-01-02")
+	yestCode := r.rosterCodeFor(nik, yesterday)
+	targetDate := dateStr
+	rosterCode := r.rosterCodeFor(nik, dateStr)
+	nightCheckout := false
+	if attributeScan(timeStr, yestCode) == -1 {
+		targetDate = yesterday
+		rosterCode = yestCode
+		nightCheckout = true
+	}
+	useShiftWindows := nightCheckout || rosterCode != ""
+	fold := func(cur scanState) (scanState, bool) {
+		if useShiftWindows {
+			return applyScanShiftAware(cur, rosterCode, timeStr, machine, nightCheckout)
+		}
+		return applyScanFirstLast(cur, timeStr, machine)
+	}
 
 	// First→Create di bawah balapan dengan penulis lain kini gagal di unique
 	// index alih-alih menciptakan baris kembar. Kalah sekali → ulangi dari
 	// awal: barisnya kini ada, jadi percobaan kedua mengambil jalur update.
 	for attempt := 0; ; attempt++ {
 		var row model.AttendanceRow
-		err := r.db.Where("employee_nik = ? AND attendance_date = ?", nik, dateStr).First(&row).Error
+		err := r.db.Where("employee_nik = ? AND attendance_date = ?", nik, targetDate).First(&row).Error
 		switch {
 		case err == gorm.ErrRecordNotFound:
-			st, _ := applyScanFirstLast(scanState{}, timeStr, machine)
+			st, changed := fold(scanState{})
+			if !changed {
+				// scan di luar jendela mana pun (mis. 03:30 untuk shift D) dan
+				// belum ada baris — tidak ada yang perlu dicatat
+				return nil, nil
+			}
 			row = model.AttendanceRow{
 				NIK:  nik,
-				Date: dateStr,
+				Date: targetDate,
 				Code: st.Code,
 				In:   st.In,
 				InM:  st.InM,
@@ -322,14 +476,14 @@ func (r *AttendanceRepo) RecordScanWithTimestamp(nik, machine string, timestamp 
 				return nil, cerr
 			}
 		case err == nil:
-			st, changed := applyScanFirstLast(scanState{
+			st, changed := fold(scanState{
 				Code: row.Code,
 				In:   row.In,
 				InM:  row.InM,
 				Out:  row.Out,
 				OutM: row.OutM,
 				St:   row.St,
-			}, timeStr, machine)
+			})
 			if !changed {
 				return &row, nil
 			}
@@ -407,6 +561,16 @@ func isLateShift(code, inTime string) bool {
 	return laterThan(inTime, "06:00")
 }
 
+// withinCleanupWindow: tanggal dalam 7 hari terakhir (inklusif hari ini,
+// termasuk tanggal depan) — batas aman pembersihan nilai warisan.
+func withinCleanupWindow(dateStr string) bool {
+	d, err := time.Parse("2006-01-02", dateStr)
+	if err != nil {
+		return false
+	}
+	return !d.Before(time.Now().AddDate(0, 0, -7).Truncate(24 * time.Hour))
+}
+
 // SyncAttendanceBoard ensures attendance_logs has one row per roster-scheduled
 // employee for the date with a consistent computed status. It never deletes
 // existing rows and never downgrades an existing "unfit" status.
@@ -476,6 +640,26 @@ func (r *AttendanceRepo) SyncAttendanceBoard(dateStr string) error {
 		seen[row.NIK] = struct{}{}
 
 		lg, _ := logMap[row.NIK]
+
+		// Jam di luar jendela shift (aturan 1 Sep 2026) = warisan logika lama
+		// — dibersihkan supaya status tidak dihitung dari nilai yang tidak
+		// sah; scan aslinya kembali lewat replay worker dengan aturan baru.
+		//
+		// HANYA 7 hari terakhir: replay worker cuma menjangkau log yang masih
+		// ada di memori mesin. Menghapus jam di sejarah lama (sync range bisa
+		// mundur ratusan hari dari GET read-only) berarti kehilangan permanen
+		// tanpa jalan pulang — riwayat lama dibiarkan apa adanya.
+		badIn, badOut := false, false
+		if isWorkingShift(row.Code) && withinCleanupWindow(dateStr) {
+			badIn, badOut = invalidShiftTimes(row.Code, lg.In, lg.Out)
+			if badIn {
+				lg.In, lg.InM = "", ""
+			}
+			if badOut {
+				lg.Out, lg.OutM = "", ""
+			}
+		}
+
 		st := lg.St
 		if !isWorkingShift(row.Code) {
 			if st != "unfit" { // never downgrade an existing unfit
@@ -502,10 +686,16 @@ func (r *AttendanceRepo) SyncAttendanceBoard(dateStr string) error {
 		if lg.In != "" {
 			updates["check_in"] = lg.In
 			updates["check_in_machine"] = lg.InM
+		} else if badIn {
+			updates["check_in"] = ""
+			updates["check_in_machine"] = ""
 		}
 		if lg.Out != "" {
 			updates["check_out"] = lg.Out
 			updates["check_out_machine"] = lg.OutM
+		} else if badOut {
+			updates["check_out"] = ""
+			updates["check_out_machine"] = ""
 		}
 
 		res := r.db.Model(&model.AttendanceRow{}).

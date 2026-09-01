@@ -4,10 +4,13 @@ import "time"
 
 // ── Per-category master structs with descriptive JSON field names ──
 
+// MasterEGIType: EqClass (migrasi 000031) = KODE Eq. Class induk ("HD",
+// "EX", ...) untuk klasifikasi; '' = tidak terklasifikasi (mis. SPARE).
 type MasterEGIType struct {
 	ID        int       `json:"id" gorm:"column:id;primaryKey"`
 	Code      string    `json:"code" gorm:"column:code;uniqueIndex"`
 	Name      string    `json:"name" gorm:"column:name"`
+	EqClass   string    `json:"eqClass" gorm:"column:eq_class"`
 	Active    bool      `json:"active" gorm:"column:is_active"`
 	CreatedAt time.Time `json:"-" gorm:"column:created_at"`
 	UpdatedAt time.Time `json:"-" gorm:"column:updated_at"`

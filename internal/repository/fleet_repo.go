@@ -562,7 +562,12 @@ func (r *FleetRepo) GetUnitDB() ([]model.UnitDb, error) {
 	return units, err
 }
 
+// Product dikunci HURUF KAPITAL di semua jalur tulis unit (create/update/
+// impor) — dropdown Product form unit membaca master Product/Merek yang juga
+// kapital; tanpa ini "Hitachi" dan "HITACHI" hidup berdampingan sebagai dua
+// nilai berbeda. Data lama diseragamkan migrasi 000029.
 func (r *FleetRepo) CreateUnitDB(u *model.UnitDb) error {
+	u.Product = strings.ToUpper(strings.TrimSpace(u.Product))
 	if err := r.db.Create(u).Error; err != nil {
 		return err
 	}
@@ -604,6 +609,7 @@ func (r *FleetRepo) ensureUnitStatusRow(u *model.UnitDb) {
 }
 
 func (r *FleetRepo) UpdateUnitDB(u *model.UnitDb) error {
+	u.Product = strings.ToUpper(strings.TrimSpace(u.Product))
 	return r.db.Model(&model.UnitDb{}).Where("code = ?", u.Code).
 		Select("egi", "product", "class_name", "category", "work_area", "is_active", "is_standby", "is_breakdown", "location", "upd_date", "upd_by").
 		Updates(u).Error
@@ -631,6 +637,7 @@ func (r *FleetRepo) DeleteUnitDBByCode(code string) error {
 
 func (r *FleetRepo) BulkCreateUnitDB(units []model.UnitDb) (imported int, skipped int, rowErrors []string, err error) {
 	for _, u := range units {
+		u.Product = strings.ToUpper(strings.TrimSpace(u.Product))
 		var count int64
 		r.db.Model(&model.UnitDb{}).Where("code = ?", u.Code).Count(&count)
 		if count > 0 {

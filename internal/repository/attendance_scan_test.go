@@ -1,8 +1,14 @@
 package repository
 
-// Unit test murni untuk logika FIRST/LAST pencatatan scan fingerprint
-// (applyScanFirstLast). Tidak butuh database: seluruh keputusan sudah
-// diekstrak ke fungsi murni di attendance_repo.go.
+// Unit test murni untuk mesin scan sadar-shift (applyScanShiftAware,
+// attributeScan, invalidShiftTimes). Tidak butuh database: seluruh keputusan
+// jendela shift diekstrak ke fungsi murni di attendance_repo.go.
+//
+// Aturan (1 Sep 2026):
+//   D: check-in 04:00.. (terlambat > 06:00, dinilai isLateShift), scan
+//      [04:00,18:00) = kandidat check-in FIRST; checkout minimal 18:00, LAST.
+//   N: check-in mulai 16:00 (terlambat > 18:00); checkout minimal 06:00 hari
+//      berikutnya — scan pagi [06:00,16:00) digiring attributeScan ke kemarin.
 
 import (
 	"testing"
@@ -13,10 +19,10 @@ type scanInput struct {
 	machine string
 }
 
-// foldScans memproses daftar scan secara berurutan ke sebuah state.
-func foldScans(st scanState, scans []scanInput) scanState {
+// foldScans memproses daftar scan berurutan ke sebuah state (baris hari ini).
+func foldScans(st scanState, rosterCode string, scans []scanInput) scanState {
 	for _, s := range scans {
-		st, _ = applyScanFirstLast(st, s.clock, s.machine)
+		st, _ = applyScanShiftAware(st, rosterCode, s.clock, s.machine, false)
 	}
 	return st
 }
@@ -43,219 +49,151 @@ func permutations(scans []scanInput) [][]scanInput {
 	return result
 }
 
-// Satu scan saja: In terisi, Out KOSONG (satu scan belum berarti pulang),
-// status hadir, kode shift D/N terderivasi dari jam scan.
-func TestApplyScanFirstLast_SatuScanOutKosong(t *testing.T) {
-	st, changed := applyScanFirstLast(scanState{}, "07:12", "M1")
-	if !changed {
-		t.Fatal("scan pertama harus mengubah state")
+// Shift D: 03:30 di luar jendela; 04:18 check-in; 12:00 & 17:16 scan tengah
+// hari (BUKAN checkout — minimal 18:00); 18:05 lalu 19:02 checkout LAST.
+// Hasil sama untuk semua urutan kedatangan.
+func TestDayShiftWindows(t *testing.T) {
+	scans := []scanInput{
+		{"03:30", "M0"}, {"04:18", "M1"}, {"12:00", "M2"},
+		{"17:16", "M3"}, {"18:05", "M4"}, {"19:02", "M5"},
 	}
-	if st.In != "07:12" || st.InM != "M1" {
-		t.Fatalf("In = %q (%q), harusnya 07:12 (M1)", st.In, st.InM)
-	}
-	if st.Out != "" || st.OutM != "" {
-		t.Fatalf("Out harus kosong setelah satu scan, dapat %q (%q)", st.Out, st.OutM)
-	}
-	if st.St != "hadir" {
-		t.Fatalf("status = %q, harusnya hadir", st.St)
-	}
-	if st.Code != "D" {
-		t.Fatalf("kode shift = %q, harusnya D untuk jam 07:12", st.Code)
-	}
-
-	// Scan malam -> shift N.
-	stN, _ := applyScanFirstLast(scanState{}, "19:05", "M1")
-	if stN.Code != "N" {
-		t.Fatalf("kode shift = %q, harusnya N untuk jam 19:05", stN.Code)
-	}
-}
-
-// Dua scan berbeda: In = paling awal, Out = paling akhir, mesin ikut jamnya —
-// diuji dalam dua urutan kedatangan.
-func TestApplyScanFirstLast_DuaScan(t *testing.T) {
-	urutan := map[string][]scanInput{
-		"berurutan":    {{"07:00", "M1"}, {"17:30", "M2"}},
-		"out-of-order": {{"17:30", "M2"}, {"07:00", "M1"}},
-	}
-	for nama, scans := range urutan {
-		st := foldScans(scanState{}, scans)
-		if st.In != "07:00" || st.InM != "M1" {
-			t.Errorf("[%s] In = %q (%q), harusnya 07:00 (M1)", nama, st.In, st.InM)
+	for i, perm := range permutations(scans) {
+		st := foldScans(scanState{}, "D", perm)
+		if st.In != "04:18" || st.InM != "M1" {
+			t.Fatalf("perm %d: In = %q (%q), harusnya 04:18 (M1)", i, st.In, st.InM)
 		}
-		if st.Out != "17:30" || st.OutM != "M2" {
-			t.Errorf("[%s] Out = %q (%q), harusnya 17:30 (M2)", nama, st.Out, st.OutM)
+		if st.Out != "19:02" || st.OutM != "M5" {
+			t.Fatalf("perm %d: Out = %q (%q), harusnya 19:02 (M5)", i, st.Out, st.OutM)
 		}
 		if st.St != "hadir" {
-			t.Errorf("[%s] status = %q, harusnya hadir", nama, st.St)
+			t.Fatalf("perm %d: St = %q, harusnya hadir", i, st.St)
 		}
 	}
 }
 
-// Idempoten penuh: memproses ulang seluruh batch yang sama tidak mengubah
-// apa pun, dan setiap scan ulangan melapor changed=false.
-func TestApplyScanFirstLast_Idempoten(t *testing.T) {
-	batch := []scanInput{
-		{"06:58", "M1"},
-		{"12:01", "M1"},
-		{"17:33", "M2"},
-	}
-	sekali := foldScans(scanState{}, batch)
-
-	dua := sekali
-	for _, s := range batch {
-		var changed bool
-		dua, changed = applyScanFirstLast(dua, s.clock, s.machine)
-		if changed {
-			t.Errorf("replay scan %s dilaporkan mengubah state", s.clock)
-		}
-	}
-	if dua != sekali {
-		t.Fatalf("state berubah setelah replay: %+v -> %+v", sekali, dua)
+// Scan 17:16 SENDIRIAN pada shift D = check-in (dalam jendela [04:00,18:00)),
+// Out tetap kosong — persis kasus salah-checkout 17:16 yang memicu aturan ini.
+func TestDayShiftScanSoreBukanCheckout(t *testing.T) {
+	st := foldScans(scanState{In: "04:18", InM: "M1", Code: "D", St: "hadir"},
+		"D", []scanInput{{"17:16", "M3"}})
+	if st.Out != "" {
+		t.Fatalf("17:16 tidak boleh jadi checkout shift D, dapat Out=%q", st.Out)
 	}
 }
 
-// Out-of-order: semua permutasi kedatangan menghasilkan state akhir yang sama
-// dengan In = scan paling awal dan Out = scan paling akhir.
-func TestApplyScanFirstLast_OutOfOrder(t *testing.T) {
-	batch := []scanInput{
-		{"05:45", "M1"},
-		{"09:10", "M2"},
-		{"13:20", "M1"},
-		{"18:05", "M3"},
-	}
-	for i, perm := range permutations(batch) {
-		st := foldScans(scanState{}, perm)
-		if st.In != "05:45" || st.InM != "M1" {
-			t.Errorf("permutasi %d %v: In = %q (%q), harusnya 05:45 (M1)", i, perm, st.In, st.InM)
+// Shift N: 15:30 di luar jendela check-in; In = scan paling awal >= 16:00;
+// scan larut malam bukan checkout (checkout N ada di jalur nightCheckout).
+func TestNightShiftCheckinWindow(t *testing.T) {
+	scans := []scanInput{{"15:30", "M0"}, {"17:50", "M1"}, {"23:10", "M2"}}
+	for i, perm := range permutations(scans) {
+		st := foldScans(scanState{}, "N", perm)
+		if st.In != "17:50" || st.InM != "M1" {
+			t.Fatalf("perm %d: In = %q, harusnya 17:50", i, st.In)
 		}
-		if st.Out != "18:05" || st.OutM != "M3" {
-			t.Errorf("permutasi %d %v: Out = %q (%q), harusnya 18:05 (M3)", i, perm, st.Out, st.OutM)
+		if st.Out != "" {
+			t.Fatalf("perm %d: Out harus kosong (checkout N lewat hari berikutnya), dapat %q", i, st.Out)
 		}
 	}
 }
 
-// Scan di tengah hari tidak menggeser In/Out yang sudah lebih ekstrem.
-func TestApplyScanFirstLast_ScanTengahHariNoOp(t *testing.T) {
-	awal := scanState{Code: "D", In: "07:00", InM: "M1", Out: "17:00", OutM: "M2", St: "hadir"}
-	st, changed := applyScanFirstLast(awal, "12:30", "M3")
-	if changed {
-		t.Fatal("scan tengah hari dilaporkan mengubah state")
+// Checkout N pagi hari berikutnya: EARLIEST menang — pekerja badge sekali
+// saat pulang; scan sore (datang awal untuk shift N berikutnya) yang ikut
+// tergiring ke jendela ini tidak boleh menimpa checkout sah.
+func TestNightCheckoutFold(t *testing.T) {
+	st := scanState{Code: "N", In: "17:50", InM: "M1", St: "hadir"}
+	st, changed := applyScanShiftAware(st, "N", "06:12", "M2", true)
+	if !changed || st.Out != "06:12" {
+		t.Fatalf("Out = %q, harusnya 06:12", st.Out)
 	}
-	if st != awal {
-		t.Fatalf("state berubah: %+v -> %+v", awal, st)
+	st, _ = applyScanShiftAware(st, "N", "06:50", "M3", true)
+	if st.Out != "06:12" || st.OutM != "M2" {
+		t.Fatalf("Out = %q (%q), harusnya tetap 06:12 (M2) — earliest menang", st.Out, st.OutM)
+	}
+	// scan 15:30 (kedatangan awal shift berikutnya) juga tidak menimpa
+	st, _ = applyScanShiftAware(st, "N", "15:30", "M4", true)
+	if st.Out != "06:12" {
+		t.Fatalf("scan 15:30 menimpa checkout, Out = %q", st.Out)
+	}
+	// replay scan yang sama = no-op (idempoten)
+	if _, changed := applyScanShiftAware(st, "N", "06:12", "M2", true); changed {
+		t.Fatal("replay scan checkout yang sama harus no-op")
+	}
+	if st.In != "17:50" {
+		t.Fatalf("In tidak boleh tersentuh checkout, dapat %q", st.In)
 	}
 }
 
-// Scan yang menitnya sama dengan In atau Out = scan yang sama datang lagi -> no-op.
-func TestApplyScanFirstLast_MenitSamaNoOp(t *testing.T) {
-	awal := scanState{Code: "D", In: "07:00", InM: "M1", Out: "17:00", OutM: "M2", St: "hadir"}
-	for _, jam := range []string{"07:00", "17:00"} {
-		st, changed := applyScanFirstLast(awal, jam, "M9")
-		if changed || st != awal {
-			t.Errorf("scan ulangan %s harus no-op, dapat changed=%v state=%+v", jam, changed, st)
+// attributeScan: scan pagi milik checkout N kemarin HANYA di [06:00,16:00)
+// dan hanya bila kemarin memang N.
+func TestAttributeScan(t *testing.T) {
+	cases := []struct {
+		clock, yest string
+		want        int
+	}{
+		{"06:00", "N", -1},
+		{"07:00", "N", -1},
+		{"15:59", "N", -1},
+		{"16:00", "N", 0},  // sudah jendela check-in N hari ini
+		{"05:59", "N", 0},  // sebelum minimal 06:00 — bukan checkout
+		{"07:00", "D", 0},  // kemarin bukan N
+		{"07:00", "", 0},   // tidak ber-roster kemarin
+		{"05:00", "N", 0},  // subuh: jatuh ke aturan hari ini (D: check-in sah)
+	}
+	for _, c := range cases {
+		if got := attributeScan(c.clock, c.yest); got != c.want {
+			t.Errorf("attributeScan(%q, %q) = %d, ingin %d", c.clock, c.yest, got, c.want)
+		}
+	}
+}
+
+// Tanpa roster: lipatan FIRST/LAST lama — bebas urutan penuh, kode D/N
+// diderivasi ulang dari In paling awal (regresi review 1 Sep: kode "lengket"
+// pada scan pertama yang diproses menciptakan baris N phantom permanen).
+func TestTanpaRosterFirstLast(t *testing.T) {
+	scans := []scanInput{{"06:15", "M1"}, {"18:05", "M2"}}
+	for i, perm := range permutations(scans) {
+		st := scanState{}
+		for _, s := range perm {
+			st, _ = applyScanFirstLast(st, s.clock, s.machine)
+		}
+		if st.Code != "D" || st.In != "06:15" || st.Out != "18:05" {
+			t.Fatalf("perm %d: Code=%q In=%q Out=%q, harusnya D/06:15/18:05",
+				i, st.Code, st.In, st.Out)
 		}
 	}
 
-	// Juga saat Out masih kosong.
-	tanpaOut := scanState{Code: "D", In: "07:00", InM: "M1", St: "hadir"}
-	st, changed := applyScanFirstLast(tanpaOut, "07:00", "M9")
-	if changed || st != tanpaOut {
-		t.Errorf("scan ulangan 07:00 (Out kosong) harus no-op, dapat changed=%v state=%+v", changed, st)
+	st, _ := applyScanFirstLast(scanState{}, "07:12", "M1")
+	if st.Code != "D" || st.In != "07:12" || st.Out != "" {
+		t.Fatalf("derive D: dapat Code=%q In=%q Out=%q", st.Code, st.In, st.Out)
+	}
+	stN, _ := applyScanFirstLast(scanState{}, "19:05", "M1")
+	if stN.Code != "N" || stN.In != "19:05" {
+		t.Fatalf("derive N: dapat Code=%q In=%q", stN.Code, stN.In)
 	}
 }
 
-// Scan lebih awal dari In yang ada saat Out kosong: In lama dipromosikan
-// menjadi Out (sudah ada dua scan berbeda), mesin ikut berpindah.
-func TestApplyScanFirstLast_ScanLebihAwalPromosiInLama(t *testing.T) {
-	awal := scanState{Code: "D", In: "08:00", InM: "M2", St: "hadir"}
-	st, changed := applyScanFirstLast(awal, "07:00", "M1")
-	if !changed {
-		t.Fatal("scan lebih awal harus mengubah state")
+// invalidShiftTimes: batas-batas jendela persis.
+func TestInvalidShiftTimes(t *testing.T) {
+	cases := []struct {
+		code, in, out  string
+		badIn, badOut  bool
+	}{
+		{"D", "04:00", "18:00", false, false}, // batas bawah sah
+		{"D", "03:59", "", true, false},
+		{"D", "18:00", "", true, false}, // In >= 18:00 mustahil untuk D
+		{"D", "06:30", "17:16", false, true}, // checkout < 18:00 = warisan lama
+		{"D", "", "19:00", false, false},
+		{"N", "16:00", "06:00", false, false},
+		{"N", "15:59", "", true, false},
+		{"N", "", "05:59", false, true},  // checkout N < 06:00
+		{"N", "", "16:00", false, true},  // sudah jendela check-in berikutnya
+		{"R", "05:00", "18:30", false, false}, // day-family selain D ikut aturan D
 	}
-	if st.In != "07:00" || st.InM != "M1" {
-		t.Fatalf("In = %q (%q), harusnya 07:00 (M1)", st.In, st.InM)
-	}
-	if st.Out != "08:00" || st.OutM != "M2" {
-		t.Fatalf("Out = %q (%q), harusnya 08:00 (M2, In lama)", st.Out, st.OutM)
-	}
-}
-
-// Scan lebih awal dari In saat Out sudah terisi: hanya In yang bergeser.
-func TestApplyScanFirstLast_ScanLebihAwalOutTetap(t *testing.T) {
-	awal := scanState{Code: "D", In: "08:00", InM: "M2", Out: "17:00", OutM: "M3", St: "hadir"}
-	st, _ := applyScanFirstLast(awal, "06:30", "M1")
-	if st.In != "06:30" || st.InM != "M1" {
-		t.Fatalf("In = %q (%q), harusnya 06:30 (M1)", st.In, st.InM)
-	}
-	if st.Out != "17:00" || st.OutM != "M3" {
-		t.Fatalf("Out tidak boleh berubah, dapat %q (%q)", st.Out, st.OutM)
-	}
-}
-
-// Baris "belum" hasil sync papan absen (In/Out kosong tapi baris sudah ada):
-// scan pertama mengisi In dan menaikkan status menjadi hadir.
-func TestApplyScanFirstLast_BarisBelumDariRoster(t *testing.T) {
-	awal := scanState{Code: "R", St: "belum"}
-	st, _ := applyScanFirstLast(awal, "06:55", "M1")
-	if st.In != "06:55" || st.Out != "" {
-		t.Fatalf("In/Out = %q/%q, harusnya 06:55/kosong", st.In, st.Out)
-	}
-	if st.St != "hadir" {
-		t.Fatalf("status = %q, harusnya hadir", st.St)
-	}
-	if st.Code != "R" {
-		t.Fatalf("kode roster R tidak boleh ditimpa, dapat %q", st.Code)
-	}
-}
-
-// Data lama: hanya Out yang terisi (checkout manual tanpa checkin). Scan baru
-// + Out lama = dua scan; yang lebih awal jadi In, yang lebih akhir jadi Out.
-func TestApplyScanFirstLast_HanyaOutTerisi(t *testing.T) {
-	// Scan lebih awal dari Out lama -> jadi In, Out tetap.
-	awal := scanState{Code: "D", Out: "17:00", OutM: "M2", St: "hadir"}
-	st, _ := applyScanFirstLast(awal, "07:00", "M1")
-	if st.In != "07:00" || st.InM != "M1" || st.Out != "17:00" || st.OutM != "M2" {
-		t.Fatalf("state = %+v, harusnya In 07:00 (M1), Out 17:00 (M2)", st)
-	}
-
-	// Scan lebih akhir dari Out lama -> Out lama turun jadi In.
-	st2, _ := applyScanFirstLast(awal, "21:00", "M3")
-	if st2.In != "17:00" || st2.InM != "M2" || st2.Out != "21:00" || st2.OutM != "M3" {
-		t.Fatalf("state = %+v, harusnya In 17:00 (M2), Out 21:00 (M3)", st2)
-	}
-}
-
-// Kode shift D/N ikut scan paling awal dan tidak tergantung urutan kedatangan:
-// baris yang terlanjur dibuat dari scan malam (N) terkoreksi menjadi D saat
-// scan pagi yang lebih awal datang belakangan.
-func TestApplyScanFirstLast_KodeShiftIkutScanPalingAwal(t *testing.T) {
-	// Out-of-order: 19:00 dulu (N), lalu 07:00.
-	st := foldScans(scanState{}, []scanInput{{"19:00", "M1"}, {"07:00", "M1"}})
-	if st.Code != "D" {
-		t.Fatalf("kode shift = %q, harusnya D (scan paling awal 07:00)", st.Code)
-	}
-	// Berurutan: hasil sama.
-	st2 := foldScans(scanState{}, []scanInput{{"07:00", "M1"}, {"19:00", "M1"}})
-	if st2.Code != "D" {
-		t.Fatalf("kode shift = %q, harusnya D", st2.Code)
-	}
-	if st.In != st2.In || st.Out != st2.Out || st.Code != st2.Code {
-		t.Fatalf("hasil out-of-order %+v != berurutan %+v", st, st2)
-	}
-}
-
-// deriveShiftCodeForClock harus konsisten dengan aturan 04:00-17:59 = D.
-func TestDeriveShiftCodeForClock(t *testing.T) {
-	kasus := map[string]string{
-		"04:00": "D",
-		"17:59": "D",
-		"18:00": "N",
-		"03:59": "N",
-		"00:15": "N",
-	}
-	for jam, mau := range kasus {
-		if dapat := deriveShiftCodeForClock(jam); dapat != mau {
-			t.Errorf("deriveShiftCodeForClock(%q) = %q, harusnya %q", jam, dapat, mau)
+	for _, c := range cases {
+		bi, bo := invalidShiftTimes(c.code, c.in, c.out)
+		if bi != c.badIn || bo != c.badOut {
+			t.Errorf("invalidShiftTimes(%q,%q,%q) = (%v,%v), ingin (%v,%v)",
+				c.code, c.in, c.out, bi, bo, c.badIn, c.badOut)
 		}
 	}
 }

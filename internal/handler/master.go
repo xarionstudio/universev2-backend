@@ -241,7 +241,8 @@ func buildEntryFromMap(cat string, body map[string]interface{}) interface{} {
 
 	switch cat {
 	case "egi":
-		return &model.MasterEGIType{Code: genCode("egi"), Name: name, Active: active}
+		eqClass, _ := body["eqClass"].(string)
+		return &model.MasterEGIType{Code: genCode("egi"), Name: name, EqClass: eqClass, Active: active}
 	case "product":
 		return &model.MasterProduct{Code: genCode("prod"), Name: name, Active: active}
 	case "eqclass":
@@ -284,7 +285,14 @@ func buildUpdatesMap(cat string, body map[string]interface{}) map[string]interfa
 	}
 
 	switch cat {
-	case "egi", "product":
+	case "egi":
+		if v, ok := body["code"].(string); ok {
+			updates["code"] = v
+		}
+		if v, ok := body["eqClass"].(string); ok {
+			updates["eq_class"] = v
+		}
+	case "product":
 		if v, ok := body["code"].(string); ok {
 			updates["code"] = v
 		}

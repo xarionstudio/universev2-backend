@@ -44,8 +44,23 @@ func (s *EmployeeService) GetEmployeeByNIK(nik string) (*model.Employee, error) 
 	return emp, nil
 }
 
-// CreateEmployee creates a new employee
-func (s *EmployeeService) CreateEmployee(req dto.CreateEmployeeRequest) (*model.Employee, error) {
+// normalizeMedMonitor memvalidasi Tingkat Pantau riwayat medis — kolomnya
+// ber-CHECK constraint ('', low, medium, high), jadi nilai liar harus ditolak
+// di sini dengan pesan yang bisa dipetakan handler ke 422.
+func normalizeMedMonitor(v string) (string, error) {
+	m := strings.ToLower(strings.TrimSpace(v))
+	switch m {
+	case "", "low", "medium", "high":
+		return m, nil
+	}
+	return "", fmt.Errorf("invalid monitoring level: must be low, medium, or high")
+}
+
+// CreateEmployee creates a new employee. allowMedical = pemanggil memegang
+// modul RBAC `medical` level manage; tanpa itu Riwayat Medis (medis +
+// medMonitor) dari payload DIABAIKAN — bukan error, supaya klien lama yang
+// mengirim field kosong tidak tertolak.
+func (s *EmployeeService) CreateEmployee(req dto.CreateEmployeeRequest, allowMedical bool) (*model.Employee, error) {
 	if !internalpkg.IsValidNIK(req.NIK) {
 		return nil, fmt.Errorf("NIK must contain digits only")
 	}
@@ -57,6 +72,12 @@ func (s *EmployeeService) CreateEmployee(req dto.CreateEmployeeRequest) (*model.
 		return nil, fmt.Errorf("employee with this NIK already exists")
 	}
 
+	dept := internalpkg.UpperTrim(req.Dept)
+	pos := internalpkg.UpperTrim(req.Pos)
+	if err := s.ensureDeptPos(dept, pos); err != nil {
+		return nil, err
+	}
+
 	if req.Status != "" && req.Status != "aktif" && req.Status != "cuti" && req.Status != "nonaktif" {
 		return nil, fmt.Errorf("invalid status: must be aktif, cuti, or nonaktif")
 	}
@@ -66,14 +87,24 @@ func (s *EmployeeService) CreateEmployee(req dto.CreateEmployeeRequest) (*model.
 		status = "aktif"
 	}
 
+	medis, medMonitor := "", ""
+	if allowMedical {
+		mm, merr := normalizeMedMonitor(req.MedMonitor)
+		if merr != nil {
+			return nil, merr
+		}
+		medis, medMonitor = req.Medis, mm
+	}
+
 	newEmp := &model.Employee{
 		NIK:    req.NIK,
 		Name:   internalpkg.UpperTrim(req.Name),
-		Dept:   internalpkg.UpperTrim(req.Dept),
-		Pos:    internalpkg.UpperTrim(req.Pos),
+		Dept:   dept,
+		Pos:    pos,
 		Simper: req.Simper, SimperExp: req.SimperExp, Status: status,
 		Company: req.Company, Equip: req.Equip, Join: req.Join, Exp: req.Exp,
-		License: req.License, MCU: req.MCU, Medis: req.Medis, Blood: req.Blood,
+		License: req.License, MCU: req.MCU,
+		Medis: medis, MedMonitor: medMonitor, Blood: req.Blood,
 		BPJS: req.BPJS, Mess: req.Mess, Kamar: req.Kamar, HP: req.HP,
 		Emergency: req.Emergency, Foto: req.Foto,
 	}
@@ -83,8 +114,11 @@ func (s *EmployeeService) CreateEmployee(req dto.CreateEmployeeRequest) (*model.
 	return newEmp, nil
 }
 
-// UpdateEmployee updates an existing employee
-func (s *EmployeeService) UpdateEmployee(nik string, req dto.UpdateEmployeeRequest) error {
+// UpdateEmployee updates an existing employee. Tanpa allowMedical, Riwayat
+// Medis TIDAK diambil dari payload melainkan dipertahankan dari baris
+// tersimpan — PUT menimpa semua kolom, jadi mengabaikan saja berarti
+// admin non-medical menghapus catatan medis diam-diam.
+func (s *EmployeeService) UpdateEmployee(nik string, req dto.UpdateEmployeeRequest, allowMedical bool) error {
 	if !internalpkg.IsValidNIK(nik) {
 		return fmt.Errorf("NIK must contain digits only")
 	}
@@ -98,6 +132,12 @@ func (s *EmployeeService) UpdateEmployee(nik string, req dto.UpdateEmployeeReque
 		return fmt.Errorf("name is required")
 	}
 
+	dept := internalpkg.UpperTrim(req.Dept)
+	pos := internalpkg.UpperTrim(req.Pos)
+	if err := s.ensureDeptPos(dept, pos); err != nil {
+		return err
+	}
+
 	if req.Status != "" && req.Status != "aktif" && req.Status != "cuti" && req.Status != "nonaktif" {
 		return fmt.Errorf("invalid status: must be aktif, cuti, or nonaktif")
 	}
@@ -107,17 +147,59 @@ func (s *EmployeeService) UpdateEmployee(nik string, req dto.UpdateEmployeeReque
 		status = "aktif"
 	}
 
+	medis, medMonitor := existing.Medis, existing.MedMonitor
+	if allowMedical {
+		mm, merr := normalizeMedMonitor(req.MedMonitor)
+		if merr != nil {
+			return merr
+		}
+		medis, medMonitor = req.Medis, mm
+	}
+
 	emp := &model.Employee{
 		Name:   internalpkg.UpperTrim(req.Name),
-		Dept:   internalpkg.UpperTrim(req.Dept),
-		Pos:    internalpkg.UpperTrim(req.Pos),
+		Dept:   dept,
+		Pos:    pos,
 		Simper: req.Simper, SimperExp: req.SimperExp, Status: status,
 		Company: req.Company, Equip: req.Equip, Join: req.Join, Exp: req.Exp,
-		License: req.License, MCU: req.MCU, Medis: req.Medis, Blood: req.Blood,
+		License: req.License, MCU: req.MCU,
+		Medis: medis, MedMonitor: medMonitor, Blood: req.Blood,
 		BPJS: req.BPJS, Mess: req.Mess, Kamar: req.Kamar, HP: req.HP,
 		Emergency: req.Emergency, Foto: req.Foto,
 	}
 	return s.repo.Update(nik, emp)
+}
+
+// ensureDeptPos memvalidasi departemen & posisi terhadap auth_form_options —
+// sumber yang sama dengan Settings → Halaman Auth dan impor Excel.
+// Departemen wajib sudah terdaftar; posisi baru ikut dibuat otomatis
+// (aturan impor Excel), agar dropdown admin dan API tetap selaras.
+func (s *EmployeeService) ensureDeptPos(dept, pos string) error {
+	if dept == "" {
+		return fmt.Errorf("department is required")
+	}
+	if pos == "" {
+		return fmt.Errorf("position is required")
+	}
+	if s.settingsRepo == nil {
+		return nil
+	}
+	if !s.authOptionSet("department")[dept] {
+		return fmt.Errorf("department is not recognized")
+	}
+	if !s.authOptionSet("position")[pos] {
+		if cerr := s.settingsRepo.CreateAuthOption(&model.AuthFormOption{
+			Kind:   "position",
+			Name:   pos,
+			Active: true,
+		}); cerr != nil {
+			// unique race: opsi sudah ada — anggap sah; error lain ditolak
+			if !s.authOptionSet("position")[pos] {
+				return fmt.Errorf("position is not recognized")
+			}
+		}
+	}
+	return nil
 }
 
 // DeleteEmployee deletes an employee by NIK

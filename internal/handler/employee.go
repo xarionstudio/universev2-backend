@@ -12,6 +12,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"universev/internal/dto"
+	"universev/internal/middleware"
 	"universev/internal/model"
 	"universev/internal/repository"
 	"universev/internal/service"
@@ -32,6 +33,28 @@ func NewEmployeeHandler(repo *repository.EmployeeRepo, settingsRepo *repository.
 	}
 }
 
+// Gerbang Riwayat Medis (med_history + med_monitor): modul RBAC `medical`.
+// view sudah cukup untuk MELIHAT; menulis butuh manage. Semua route karyawan
+// melewati RequirePermission("employees", ...), jadi peta permission-nya
+// selalu tersedia di Locals.
+func canSeeMedical(c fiber.Ctx) bool {
+	lvl := middleware.PermsFromCtx(c)["medical"]
+	return lvl == "view" || lvl == "manage"
+}
+
+func canEditMedical(c fiber.Ctx) bool {
+	return middleware.PermsFromCtx(c)["medical"] == "manage"
+}
+
+// stripMedical mengosongkan riwayat medis SEBELUM serialisasi respons —
+// penyembunyian di UI saja bukan penegakan; datanya tidak boleh keluar API.
+func stripMedical(emps []model.Employee) {
+	for i := range emps {
+		emps[i].Medis = ""
+		emps[i].MedMonitor = ""
+	}
+}
+
 // GetEmployees godoc
 // GET /api/employees
 // Query params: page, perPage, search, status, dept, date_from, date_to, logic
@@ -42,6 +65,9 @@ func (h *EmployeeHandler) GetEmployees(c fiber.Ctx) error {
 	employees, total, err := h.empSvc.GetEmployeesPaginated(f, p)
 	if err != nil {
 		return response.Error(c, fiber.StatusInternalServerError, "Failed to fetch employees: "+err.Error())
+	}
+	if !canSeeMedical(c) {
+		stripMedical(employees)
 	}
 
 	meta := pagination.BuildMeta(p, total)
@@ -61,6 +87,9 @@ func (h *EmployeeHandler) GetEmployeeByNIK(c fiber.Ctx) error {
 		}
 		return response.Error(c, fiber.StatusNotFound, "Employee not found")
 	}
+	if !canSeeMedical(c) {
+		emp.Medis, emp.MedMonitor = "", ""
+	}
 	return response.Success(c, fiber.StatusOK, "Success fetch employee", emp)
 }
 
@@ -70,7 +99,7 @@ func (h *EmployeeHandler) CreateEmployee(c fiber.Ctx) error {
 		return response.Error(c, fiber.StatusBadRequest, "Invalid request body")
 	}
 
-	newEmp, err := h.empSvc.CreateEmployee(req)
+	newEmp, err := h.empSvc.CreateEmployee(req, canEditMedical(c))
 	if err != nil {
 		msg := err.Error()
 		switch msg {
@@ -78,6 +107,12 @@ func (h *EmployeeHandler) CreateEmployee(c fiber.Ctx) error {
 			return sendValidationError(c, "nik", msg)
 		case "name is required":
 			return sendValidationError(c, "name", "Name is required")
+		case "invalid monitoring level: must be low, medium, or high":
+			return sendValidationError(c, "medMonitor", msg)
+		case "department is required", "department is not recognized":
+			return sendValidationError(c, "dept", msg)
+		case "position is required", "position is not recognized":
+			return sendValidationError(c, "pos", msg)
 		case "employee with this NIK already exists":
 			return response.Error(c, fiber.StatusConflict, msg)
 		default:
@@ -95,13 +130,19 @@ func (h *EmployeeHandler) UpdateEmployee(c fiber.Ctx) error {
 		return response.Error(c, fiber.StatusBadRequest, "Invalid request body")
 	}
 
-	if err := h.empSvc.UpdateEmployee(nik, req); err != nil {
+	if err := h.empSvc.UpdateEmployee(nik, req, canEditMedical(c)); err != nil {
 		msg := err.Error()
 		switch msg {
 		case "NIK must contain digits only":
 			return sendValidationError(c, "nik", msg)
 		case "name is required":
 			return sendValidationError(c, "name", "Name is required")
+		case "invalid monitoring level: must be low, medium, or high":
+			return sendValidationError(c, "medMonitor", msg)
+		case "department is required", "department is not recognized":
+			return sendValidationError(c, "dept", msg)
+		case "position is required", "position is not recognized":
+			return sendValidationError(c, "pos", msg)
 		case "employee not found":
 			return response.Error(c, fiber.StatusNotFound, "Employee not found")
 		default:

@@ -68,6 +68,30 @@ func (r *RosterRepo) GetRosterByID(id string) (*model.RosterMeta, error) {
 	return &meta, nil
 }
 
+// GetActiveEmployeesForTemplate returns active employees for a department
+// (empty schedules) — used by GET /api/rosters/template.
+func (r *RosterRepo) GetActiveEmployeesForTemplate(dept string) ([]model.RosterExportRow, error) {
+	var employees []model.Employee
+	q := r.db.Model(&model.Employee{}).Where("status = ?", "aktif")
+	if dept != "" {
+		q = q.Where("dept = ?", dept)
+	}
+	if err := q.Order("name ASC").Find(&employees).Error; err != nil {
+		return nil, err
+	}
+	result := make([]model.RosterExportRow, 0, len(employees))
+	for _, emp := range employees {
+		result = append(result, model.RosterExportRow{
+			NIK:       emp.NIK,
+			Name:      emp.Name,
+			Dept:      emp.Dept,
+			Pos:       emp.Pos,
+			Schedules: make(map[int]string),
+		})
+	}
+	return result, nil
+}
+
 func (r *RosterRepo) GetExportRosterData(fileId string, deptFilter string) ([]model.RosterExportRow, error) {
 	type dbRow struct {
 		NIK          string

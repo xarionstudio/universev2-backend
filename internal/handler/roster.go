@@ -49,6 +49,39 @@ func (h *RosterHandler) GetRosters(c fiber.Ctx) error {
 	})
 }
 
+// DownloadTemplate godoc
+// GET /api/rosters/template?dept=&month=YYYY-MM
+// Menghasilkan .xlsx berisi karyawan aktif per departemen; kolom tanggal
+// kosong agar user hanya mengisi kode roster.
+func (h *RosterHandler) DownloadTemplate(c fiber.Ctx) error {
+	dept := strings.TrimSpace(c.Query("dept"))
+	month := strings.TrimSpace(c.Query("month"))
+	if month == "" {
+		month = time.Now().Format("2006-01")
+	}
+	if _, err := time.Parse("2006-01", month); err != nil {
+		return response.Error(c, fiber.StatusBadRequest, "month must be YYYY-MM")
+	}
+	if dept == "" {
+		return response.Error(c, fiber.StatusBadRequest, "dept is required")
+	}
+
+	rows, err := h.repo.GetActiveEmployeesForTemplate(dept)
+	if err != nil {
+		return response.Error(c, fiber.StatusInternalServerError, "Failed to load employees: "+err.Error())
+	}
+
+	xlsxData, err := export.GenerateRosterExcel("template", month, dept, rows)
+	if err != nil {
+		return response.Error(c, fiber.StatusInternalServerError, "Failed to generate template: "+err.Error())
+	}
+
+	fileName := fmt.Sprintf("roster-template-%s-%s.xlsx", strings.ToLower(strings.ReplaceAll(dept, " ", "-")), month)
+	c.Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	c.Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", fileName))
+	return c.Send(xlsxData)
+}
+
 func (h *RosterHandler) UploadRoster(c fiber.Ctx) error {
 	file, err := c.FormFile("file")
 	if err != nil {
@@ -62,6 +95,44 @@ func (h *RosterHandler) UploadRoster(c fiber.Ctx) error {
 		return response.Error(c, fiber.StatusBadRequest, "Only .xlsx, .xls, and .csv files are accepted")
 	}
 
+	// Parse month and dept from form fields
+	month := c.FormValue("month", time.Now().Format("2006-01"))
+	dept := internalpkg.UpperTrim(c.FormValue("dept", ""))
+	if dept == "" {
+		dept = "OPERATION"
+	}
+	label := c.FormValue("label", month)
+	createdBy := c.FormValue("createdBy", "System")
+	dryRun := strings.EqualFold(c.FormValue("dryRun"), "true") ||
+		c.FormValue("dryRun") == "1"
+
+	f, err := file.Open()
+	if err != nil {
+		return response.Error(c, fiber.StatusInternalServerError, "Failed to open roster file")
+	}
+	defer f.Close()
+
+	empMap, _ := h.repo.GetEmployeeNIKMap()
+
+	schedules, valResult, parseErr := export.ParseRosterWithValidation(f, month, empMap)
+	if parseErr != nil {
+		return response.Error(c, fiber.StatusBadRequest, "Failed to parse roster: "+parseErr.Error())
+	}
+
+	/* Scan (dryRun): kembalikan preview + error tanpa menulis DB. */
+	if dryRun {
+		return response.Success(c, fiber.StatusOK, "Roster scanned", fiber.Map{
+			"validation": valResult,
+			"dryRun":     true,
+		})
+	}
+
+	/* Submit: tolak bila masih ada error validasi kode/baris. */
+	if valResult.ErrCount > 0 {
+		return response.Error(c, fiber.StatusUnprocessableEntity,
+			fmt.Sprintf("Roster has %d row(s) with errors — fix before submit", valResult.ErrCount))
+	}
+
 	// Save file to uploads directory
 	rosterDir := h.uploadDir + "/rosters"
 	if err := os.MkdirAll(rosterDir, 0755); err != nil {
@@ -73,13 +144,6 @@ func (h *RosterHandler) UploadRoster(c fiber.Ctx) error {
 		return response.Error(c, fiber.StatusInternalServerError, "Failed to save roster file: "+err.Error())
 	}
 
-	// Parse month and dept from form fields
-	month := c.FormValue("month", time.Now().Format("2006-01"))
-	dept := c.FormValue("dept", "Operation")
-	label := c.FormValue("label", month)
-	createdBy := c.FormValue("createdBy", "System")
-
-	// Create roster meta entry (ID auto-increment from DB)
 	meta := &model.RosterMeta{
 		Label:   label,
 		Month:   month,
@@ -96,27 +160,6 @@ func (h *RosterHandler) UploadRoster(c fiber.Ctx) error {
 		return response.Error(c, fiber.StatusInternalServerError, "Failed to save roster metadata: "+err.Error())
 	}
 
-	// Parse the roster file and populate roster_schedules
-	// Read file content for parsing
-	f, err := file.Open()
-	if err != nil {
-		return response.Error(c, fiber.StatusInternalServerError, "Failed to open roster file")
-	}
-	defer f.Close()
-
-	empMap, _ := h.repo.GetEmployeeNIKMap()
-
-	// Parse roster schedules and validation from the file
-	schedules, valResult, parseErr := export.ParseRosterWithValidation(f, month, empMap)
-	if parseErr != nil {
-		// File saved but parsing failed — return warning
-		return response.Success(c, fiber.StatusCreated, "Roster uploaded but parsing failed: "+parseErr.Error(), fiber.Map{
-			"meta":       meta,
-			"validation": valResult,
-		})
-	}
-
-	// Save schedules to DB with roster_file_id
 	savedCount := 0
 	for _, sched := range schedules {
 		sched.RosterFileID = meta.ID
@@ -125,7 +168,6 @@ func (h *RosterHandler) UploadRoster(c fiber.Ctx) error {
 		}
 	}
 
-	// Update meta with counts
 	meta.Emp = valResult.ValidCount
 	meta.Rows = fmt.Sprintf("%d", len(valResult.Preview))
 	_ = h.repo.UpdateRosterMeta(meta.ID, meta)
@@ -133,6 +175,7 @@ func (h *RosterHandler) UploadRoster(c fiber.Ctx) error {
 	return response.Success(c, fiber.StatusCreated, "Roster uploaded and processed successfully", fiber.Map{
 		"meta":       meta,
 		"validation": valResult,
+		"saved":      savedCount,
 	})
 }
 

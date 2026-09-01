@@ -14,15 +14,16 @@ type CreateEmployeeRequest struct {
 	HP        string `json:"hp"`
 	Join      string `json:"join"`
 	Exp       string `json:"exp"`
-	License   string `json:"license"`
-	MCU       string `json:"mcu"`
-	Medis     string `json:"medis"`
-	Blood     string `json:"blood"`
-	BPJS      string `json:"bpjs"`
-	Mess      string `json:"mess"`
-	Kamar     string `json:"kamar"`
-	Emergency string `json:"emg"`
-	Foto      string `json:"foto"`
+	License    string `json:"license"`
+	MCU        string `json:"mcu"`
+	Medis      string `json:"medis"`
+	MedMonitor string `json:"medMonitor"`
+	Blood      string `json:"blood"`
+	BPJS       string `json:"bpjs"`
+	Mess       string `json:"mess"`
+	Kamar      string `json:"kamar"`
+	Emergency  string `json:"emg"`
+	Foto       string `json:"foto"`
 }
 
 // UpdateEmployeeRequest represents the employee update payload
@@ -38,15 +39,16 @@ type UpdateEmployeeRequest struct {
 	HP        string `json:"hp"`
 	Join      string `json:"join"`
 	Exp       string `json:"exp"`
-	License   string `json:"license"`
-	MCU       string `json:"mcu"`
-	Medis     string `json:"medis"`
-	Blood     string `json:"blood"`
-	BPJS      string `json:"bpjs"`
-	Mess      string `json:"mess"`
-	Kamar     string `json:"kamar"`
-	Emergency string `json:"emg"`
-	Foto      string `json:"foto"`
+	License    string `json:"license"`
+	MCU        string `json:"mcu"`
+	Medis      string `json:"medis"`
+	MedMonitor string `json:"medMonitor"`
+	Blood      string `json:"blood"`
+	BPJS       string `json:"bpjs"`
+	Mess       string `json:"mess"`
+	Kamar      string `json:"kamar"`
+	Emergency  string `json:"emg"`
+	Foto       string `json:"foto"`
 }
 
 // CompetencyRequest represents a single competency entry

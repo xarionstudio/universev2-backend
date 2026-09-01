@@ -6,9 +6,46 @@ import (
 
 	"universev/internal/export"
 	"universev/internal/model"
+	internalpkg "universev/internal/pkg"
 	"universev/internal/repository"
 	"universev/pkg/pagination"
 )
+
+// normalizeMasterEntry: nama & kode Product / Merek dikunci HURUF KAPITAL
+// (aturan penulisan 29 Agu 2026, satu keluarga dengan UpperTrim untuk
+// Nama/Posisi/Departemen). Dipanggil di SEMUA jalur tulis: create, import,
+// dan update (khusus update lewat normalizeMasterUpdates karena bentuknya
+// map kolom). Data lama diseragamkan migrasi 000029.
+func normalizeMasterEntry(category string, entry interface{}) {
+	switch category {
+	case "product":
+		if p, ok := entry.(*model.MasterProduct); ok {
+			p.Code = internalpkg.UpperTrim(p.Code)
+			p.Name = internalpkg.UpperTrim(p.Name)
+		}
+	case "egi":
+		// eq_class = KODE Eq. Class induk (klasifikasi, migrasi 000031) —
+		// dikunci kapital agar pengelompokan tidak pecah beda kapitalisasi.
+		if e, ok := entry.(*model.MasterEGIType); ok {
+			e.EqClass = internalpkg.UpperTrim(e.EqClass)
+		}
+	}
+}
+
+func normalizeMasterUpdates(category string, updates map[string]interface{}) {
+	switch category {
+	case "product":
+		for _, k := range []string{"name", "code"} {
+			if v, ok := updates[k].(string); ok {
+				updates[k] = internalpkg.UpperTrim(v)
+			}
+		}
+	case "egi":
+		if v, ok := updates["eq_class"].(string); ok {
+			updates["eq_class"] = internalpkg.UpperTrim(v)
+		}
+	}
+}
 
 // MasterService handles master data business logic
 type MasterService struct {
@@ -96,6 +133,7 @@ func (s *MasterService) GetMasterByCategory(category string, page, perPage int, 
 func (s *MasterService) BulkCreate(category string, entries []interface{}) (interface{}, error) {
 	var created []interface{}
 	for _, entry := range entries {
+		normalizeMasterEntry(category, entry)
 		if err := s.repo.Create(category, entry); err != nil {
 			return nil, err
 		}
@@ -106,6 +144,7 @@ func (s *MasterService) BulkCreate(category string, entries []interface{}) (inte
 
 // UpdateEntry updates a single master entry
 func (s *MasterService) UpdateEntry(category string, code string, updates map[string]interface{}) error {
+	normalizeMasterUpdates(category, updates)
 	return s.repo.Update(category, code, updates)
 }
 
@@ -136,6 +175,7 @@ func (s *MasterService) ImportFromExcel(category string, data []byte) (int, erro
 		if model == nil {
 			continue
 		}
+		normalizeMasterEntry(category, model)
 		if err := s.repo.Create(category, model); err != nil {
 			continue
 		}
@@ -194,7 +234,7 @@ func filterEntries(raw interface{}, search string) interface{} {
 	case []model.MasterEGIType:
 		var filtered []model.MasterEGIType
 		for _, e := range v {
-			if containsIgnoreCase(e.Name, needle) || containsIgnoreCase(e.Code, needle) {
+			if containsIgnoreCase(e.Name, needle) || containsIgnoreCase(e.Code, needle) || containsIgnoreCase(e.EqClass, needle) {
 				filtered = append(filtered, e)
 			}
 		}
@@ -353,7 +393,7 @@ func containsIgnoreCase(s, substr string) bool {
 func mapExcelToModel(cat string, entry export.MasterExcelEntry) interface{} {
 	switch cat {
 	case "egi":
-		return &model.MasterEGIType{Code: entry.ID, Name: entry.Name, Active: entry.Active}
+		return &model.MasterEGIType{Code: entry.ID, Name: entry.Name, EqClass: entry.A, Active: entry.Active}
 	case "product":
 		return &model.MasterProduct{Code: entry.ID, Name: entry.Name, Active: entry.Active}
 	case "eqclass":

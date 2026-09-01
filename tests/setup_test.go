@@ -80,6 +80,9 @@ func setupTestDB() *gorm.DB {
 		&model.FingerprintDevice{},
 		&model.BusinessRule{},
 		&model.MasterShiftCode{},
+		// Tanpa tabel ini, ensureDeptPos menganggap SEMUA departemen tak
+		// dikenal dan POST/PUT /api/employees selalu 422 di tes.
+		&model.AuthFormOption{},
 	)
 	if err != nil {
 		panic("Failed to auto-migrate: " + err.Error())
@@ -129,8 +132,9 @@ func setupTestDB() *gorm.DB {
 		Name: "Operator",
 	})
 
-	// Seed role permissions for r1
-	modules := []string{"dashboard", "display", "employees", "ftw", "roster", "asset", "master", "users", "settings", "prestasi"}
+	// Seed role permissions for r1 — termasuk `medical` (riwayat medis
+	// karyawan), meniru grant migrasi 000030 untuk Superadmin.
+	modules := []string{"dashboard", "display", "employees", "medical", "ftw", "roster", "asset", "master", "users", "settings", "prestasi"}
 	for _, m := range modules {
 		_ = db.Create(&model.RolePermission{
 			RoleID:          1,
@@ -144,6 +148,11 @@ func setupTestDB() *gorm.DB {
 		NIK: "503264133", Name: "Angel Test", Dept: "Operation", Pos: "Operator",
 		Status: "aktif", Company: "PT Unggul",
 	})
+
+	// Daftar resmi Departemen/Posisi (ensureDeptPos memvalidasi terhadap ini;
+	// perbandingannya memakai UpperTrim)
+	_ = db.Create(&model.AuthFormOption{Kind: "department", Name: "OPERATION", Active: true})
+	_ = db.Create(&model.AuthFormOption{Kind: "position", Name: "OPERATOR", Active: true})
 
 	// Seed test roster meta & schedules
 	meta := &model.RosterMeta{

@@ -49,6 +49,11 @@ func (m *RBACMiddleware) RequirePermission(moduleName string, needLevel string) 
 			})
 		}
 
+		// Simpan peta permission lengkap untuk handler yang butuh keputusan
+		// per-field (mis. modul `medical` menyaring riwayat medis karyawan)
+		// tanpa query ulang. Baca dengan middleware.PermsFromCtx.
+		c.Locals("perms", perms)
+
 		userLevel, exists := perms[moduleName]
 		if !exists || userLevel == "none" {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
@@ -65,4 +70,13 @@ func (m *RBACMiddleware) RequirePermission(moduleName string, needLevel string) 
 
 		return c.Next()
 	}
+}
+
+// PermsFromCtx membaca peta permission efektif yang disimpan RequirePermission.
+// Kosong (bukan nil-panic) bila route tidak melewati middleware RBAC.
+func PermsFromCtx(c fiber.Ctx) map[string]string {
+	if perms, ok := c.Locals("perms").(map[string]string); ok {
+		return perms
+	}
+	return map[string]string{}
 }

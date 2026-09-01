@@ -137,6 +137,30 @@ func TestFleetAndUnitsEndpoints(t *testing.T) {
 		}
 	})
 
+	t.Run("product unit dikunci huruf kapital", func(t *testing.T) {
+		// Aturan penulisan 29 Agu 2026: "hitachi" dan "HITACHI" tidak boleh
+		// hidup berdampingan — jalur tulis meng-uppercase product.
+		body, _ := json.Marshal(map[string]interface{}{
+			"code": "DT9998", "egi": "GRADER", "product": "  hitachi  ", "active": true,
+		})
+		req := httptest.NewRequest("POST", "/api/units/db", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, _ := app.Test(req)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("Expected 201, got %d", resp.StatusCode)
+		}
+		var env struct {
+			Data struct {
+				Product string `json:"product"`
+			} `json:"data"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&env)
+		if env.Data.Product != "HITACHI" {
+			t.Errorf("product should be uppercased, got %q", env.Data.Product)
+		}
+	})
+
 	t.Run("GET /api/units/status memuat unit baru", func(t *testing.T) {
 		// Regresi yang dijaga: ensureUnitStatusRow membuang error insert-nya,
 		// jadi hanya pembacaan papan yang bisa membuktikan barisnya tercipta.

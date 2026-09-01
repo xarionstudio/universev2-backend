@@ -87,6 +87,9 @@ type RosterError struct {
 	IssueEn      string `json:"issueEn"`
 	BadgeVariant string `json:"badgeVariant"` // "danger" | "warning"
 	Badge        string `json:"badge"`
+	/* Day = nomor tanggal dalam bulan (1–31) bila kesalahan terkait sel
+	   kode hari; 0 bila kesalahan tingkat baris (NIK, duplikat, dll). */
+	Day int `json:"day,omitempty"`
 }
 
 type RosterValidationResult struct {

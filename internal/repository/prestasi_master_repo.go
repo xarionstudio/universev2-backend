@@ -194,7 +194,9 @@ func (r *MasterRepo) GetByCategory(cat string) (interface{}, error) {
 	switch cat {
 	case "egi":
 		var entries []model.MasterEGIType
-		err := r.db.Order("name ASC").Find(&entries).Error
+		// dikelompokkan per Eq. Class (klasifikasi 000031); yang belum
+		// terklasifikasi ('' — mis. SPARE) ditaruh paling akhir
+		err := r.db.Order("(eq_class = '') ASC, eq_class ASC, name ASC").Find(&entries).Error
 		return entries, err
 	case "product":
 		var entries []model.MasterProduct

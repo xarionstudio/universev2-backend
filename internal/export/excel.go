@@ -2,9 +2,15 @@ package export
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/csv"
 	"fmt"
+	// excelize TIDAK meregistrasi decoder gambar sendiri — tanpa import ini
+	// AddPictureFromBytes gagal "image: unknown format" dan logo kop hilang
+	// diam-diam.
+	_ "image/png"
 	"io"
+	"log"
 	"strings"
 	"time"
 
@@ -12,6 +18,12 @@ import (
 
 	"universev/internal/model"
 )
+
+// Logo UNGGUL untuk kop laporan/template — raster dari REPORT_LOGO_SVG
+// frontend (lib/report/logo.ts), 1120×400 px, latar transparan.
+//
+//go:embed assets/logo_unggul.png
+var logoUnggulPNG []byte
 
 // ParseRosterExcel parses a roster Excel/CSV file and returns roster schedules
 // Expected format: NIK | Nama | Dept | Posisi | 01..31 (shift codes D/N/OFF/etc)
@@ -147,19 +159,17 @@ func processRosterRows(rawRows [][]string, month string, empMap map[string]strin
 
 			if rawCode == "" {
 				codesMap[day] = "—"
-				if !rowHasError {
-					// Blank day warning/error
-					rowHasError = true
-					errors = append(errors, model.RosterError{
-						Row:          fmt.Sprintf("%d", rowNum),
-						NIK:          rawNIK,
-						Emp:          empName,
-						Issue:        fmt.Sprintf("Tanggal %d kosong — semua hari wajib berkode", day),
-						IssueEn:      fmt.Sprintf("Day %d empty — every day must have a code", day),
-						BadgeVariant: "danger",
-						Badge:        "Error",
-					})
-				}
+				rowHasError = true
+				errors = append(errors, model.RosterError{
+					Row:          fmt.Sprintf("%d", rowNum),
+					NIK:          rawNIK,
+					Emp:          empName,
+					Issue:        fmt.Sprintf("Tanggal %d kosong — semua hari wajib berkode", day),
+					IssueEn:      fmt.Sprintf("Day %d empty — every day must have a code", day),
+					BadgeVariant: "danger",
+					Badge:        "Error",
+					Day:          day,
+				})
 				continue
 			}
 
@@ -175,6 +185,7 @@ func processRosterRows(rawRows [][]string, month string, empMap map[string]strin
 					IssueEn:      fmt.Sprintf("Code \"%s\" on %d %s — not a known roster code", rawCode, day, monthName),
 					BadgeVariant: "danger",
 					Badge:        "Error",
+					Day:          day,
 				})
 				continue
 			}
@@ -263,6 +274,12 @@ func parseRosterExcelSheetWithValidation(f *excelize.File, month string, empMap 
 
 func parseRosterCSVWithValidation(data []byte, month string, empMap map[string]string) ([]model.RosterSchedule, model.RosterValidationResult, error) {
 	reader := csv.NewReader(bytes.NewReader(data))
+	// Default csv mengunci jumlah field ke record PERTAMA — kop bermerek
+	// (nilai hanya di E1-E3) membuat template yang di-save-as CSV oleh tool
+	// pemangkas trailing-empty (Google Sheets dkk.) langsung ErrFieldCount
+	// dan seluruh upload 400 tanpa preview. Baris ragged aman: downstream
+	// (processRosterRows) sudah menjaga panjang tiap baris sendiri.
+	reader.FieldsPerRecord = -1
 	rows, err := reader.ReadAll()
 	if err != nil {
 		return nil, model.RosterValidationResult{}, fmt.Errorf("failed to parse CSV: %w", err)
@@ -321,6 +338,51 @@ func isNumeric(s string) bool {
 }
 
 // GenerateRosterExcel creates a real Excel file buffer containing Roster matrix data
+// witaStamp: cap waktu gaya WITA, format yang sama dengan lib/report frontend
+// ("01 Sep 2026 14:20 WITA"). Server berjalan UTC di container, jadi zonanya
+// dipatok eksplisit UTC+8 — bukan time.Local.
+func witaStamp() string {
+	wita := time.FixedZone("WITA", 8*60*60)
+	d := time.Now().In(wita)
+	mon := [...]string{"Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+		"Jul", "Agu", "Sep", "Okt", "Nov", "Des"}
+	return fmt.Sprintf("%02d %s %d %02d:%02d WITA",
+		d.Day(), mon[d.Month()-1], d.Year(), d.Hour(), d.Minute())
+}
+
+var monthNamesID = [...]string{"Januari", "Februari", "Maret", "April", "Mei",
+	"Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"}
+
+// addBrandHeader menggambar kop bermerek pada tiga baris pertama sheet:
+// logo UNGGUL (embed, menutup ±kolom A-C) + judul, nama perusahaan, dan
+// baris meta mulai kolom E. Data di bawahnya bebas — parser roster mencari
+// baris ber-sel A "NIK", jadi kop tidak mengganggu impor.
+func addBrandHeader(f *excelize.File, sheet, title, meta string) {
+	scale := 0.15 // 1120×400 px → ±168×60 px, pas tiga baris 15pt
+	// Kegagalan logo TIDAK menggagalkan unduhan (teks kop tetap ada), tapi
+	// wajib berisik di log — temuan review 1 Sep: error yang ditelan senyap
+	// menyembunyikan bug decoder PNG sampai tak ada logo sama sekali.
+	if err := f.AddPictureFromBytes(sheet, "A1", &excelize.Picture{
+		Extension: ".png",
+		File:      logoUnggulPNG,
+		Format:    &excelize.GraphicOptions{ScaleX: scale, ScaleY: scale},
+	}); err != nil {
+		log.Printf("[export] logo kop gagal ditanam di sheet %q: %v", sheet, err)
+	}
+	if styleTitle, err := f.NewStyle(&excelize.Style{
+		Font: &excelize.Font{Bold: true, Size: 13},
+	}); err == nil {
+		_ = f.SetCellStyle(sheet, "E1", "E1", styleTitle)
+	}
+	_ = f.SetCellValue(sheet, "E1", title)
+	_ = f.SetCellValue(sheet, "E2", "PT Unggul Dinamika Utama")
+	_ = f.SetCellValue(sheet, "E3", meta)
+}
+
+// GenerateRosterExcel membuat xlsx matriks roster. key "template" = template
+// isian (kop "TEMPLATE ROSTER" + meta tanggal download); selainnya = laporan
+// roster tersimpan. Kolom hari mengikuti JUMLAH HARI bulan terpilih — bukan
+// selalu 31 (aturan user 29 Agu 2026).
 func GenerateRosterExcel(key string, month string, dept string, rows []model.RosterExportRow) ([]byte, error) {
 	f := excelize.NewFile()
 	defer f.Close()
@@ -332,6 +394,13 @@ func GenerateRosterExcel(key string, month string, dept string, rows []model.Ros
 		dept = "All Department"
 	}
 
+	daysInMonth := 31
+	monthLabel := month
+	if t, err := time.Parse("2006-01", month); err == nil {
+		daysInMonth = time.Date(t.Year(), t.Month()+1, 0, 0, 0, 0, 0, time.UTC).Day()
+		monthLabel = fmt.Sprintf("%s %d", monthNamesID[t.Month()-1], t.Year())
+	}
+
 	sheetName := "Roster " + month
 	index, err := f.NewSheet(sheetName)
 	if err != nil {
@@ -340,30 +409,53 @@ func GenerateRosterExcel(key string, month string, dept string, rows []model.Ros
 	f.SetActiveSheet(index)
 	_ = f.DeleteSheet("Sheet1")
 
-	// Set title header
-	_ = f.SetCellValue(sheetName, "A1", fmt.Sprintf("LAPORAN ROSTER %s — %s", dept, month))
-	_ = f.SetCellValue(sheetName, "A2", "Generated by UniverseV2 System")
+	// Kop bermerek (permintaan user 1 Sep 2026: logo perusahaan + tanggal
+	// download template | Universe)
+	title := fmt.Sprintf("LAPORAN ROSTER %s — %s", dept, monthLabel)
+	meta := fmt.Sprintf("Tanggal unduh: %s | UNIVERSE — Fleet Automation System", witaStamp())
+	if key == "template" {
+		title = fmt.Sprintf("TEMPLATE ROSTER %s — %s", dept, monthLabel)
+		meta = fmt.Sprintf("Tanggal download template: %s | UNIVERSE — Fleet Automation System", witaStamp())
+	}
+	addBrandHeader(f, sheetName, title, meta)
 
-	// Set column headers
-	headers := []string{"NIK", "Nama Karyawan", "Departemen", "Posisi"}
-	for i := 1; i <= 31; i++ {
-		headers = append(headers, fmt.Sprintf("%02d", i))
+	// Lebar kolom identitas + kolom hari yang ramping
+	_ = f.SetColWidth(sheetName, "A", "A", 12)
+	_ = f.SetColWidth(sheetName, "B", "B", 28)
+	_ = f.SetColWidth(sheetName, "C", "C", 14)
+	_ = f.SetColWidth(sheetName, "D", "D", 22)
+	if lastDay, err := excelize.ColumnNumberToName(4 + daysInMonth); err == nil {
+		_ = f.SetColWidth(sheetName, "E", lastDay, 4.5)
 	}
 
+	// Baris header data di baris 5 (baris 4 kosong sebagai pemisah kop) —
+	// parser mendeteksinya lewat sel A "NIK", bukan posisi tetap.
+	const headerRow = 5
+	headers := []string{"NIK", "Nama Karyawan", "Departemen", "Posisi"}
+	for i := 1; i <= daysInMonth; i++ {
+		headers = append(headers, fmt.Sprintf("%02d", i))
+	}
+	if styleHead, err := f.NewStyle(&excelize.Style{
+		Font: &excelize.Font{Bold: true},
+	}); err == nil {
+		if lastCell, cerr := excelize.CoordinatesToCellName(len(headers), headerRow); cerr == nil {
+			_ = f.SetCellStyle(sheetName, fmt.Sprintf("A%d", headerRow), lastCell, styleHead)
+		}
+	}
 	for colIdx, header := range headers {
-		cell, _ := excelize.CoordinatesToCellName(colIdx+1, 4)
+		cell, _ := excelize.CoordinatesToCellName(colIdx+1, headerRow)
 		_ = f.SetCellValue(sheetName, cell, header)
 	}
 
 	// Real data rows from database
 	for rowIdx, emp := range rows {
-		r := rowIdx + 5
+		r := rowIdx + headerRow + 1
 		_ = f.SetCellValue(sheetName, fmt.Sprintf("A%d", r), emp.NIK)
 		_ = f.SetCellValue(sheetName, fmt.Sprintf("B%d", r), emp.Name)
 		_ = f.SetCellValue(sheetName, fmt.Sprintf("C%d", r), emp.Dept)
 		_ = f.SetCellValue(sheetName, fmt.Sprintf("D%d", r), emp.Pos)
 
-		for day := 1; day <= 31; day++ {
+		for day := 1; day <= daysInMonth; day++ {
 			code := ""
 			if emp.Schedules != nil {
 				code = emp.Schedules[day]
@@ -627,7 +719,7 @@ func masterEntriesToExcel(raw interface{}) []MasterExcelEntry {
 	case []model.MasterEGIType:
 		out := make([]MasterExcelEntry, len(v))
 		for i, e := range v {
-			out[i] = MasterExcelEntry{ID: e.Code, Name: e.Name, Active: e.Active}
+			out[i] = MasterExcelEntry{ID: e.Code, Name: e.Name, A: e.EqClass, Active: e.Active}
 		}
 		return out
 	case []model.MasterProduct:
