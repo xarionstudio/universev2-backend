@@ -39,7 +39,7 @@ func SetupRoutes(app *fiber.App, cfg *config.Config, db *gorm.DB, fpWorker *work
 
 	// Initialize Handlers
 	authH := handler.NewAuthHandler(cfg, userRepo, roleRepo, settingsRepo)
-	empH := handler.NewEmployeeHandler(empRepo, settingsRepo, cfg.UploadDir)
+	empH := handler.NewEmployeeHandler(empRepo, settingsRepo, masterRepo, cfg.UploadDir)
 	ftwH := handler.NewFitworkHandler(ftwRepo, settingsRepo)
 	rosterH := handler.NewRosterHandler(rosterRepo, attRepo, cfg.UploadDir)
 	attH := handler.NewAttendanceHandler(attRepo, fpRepo)
@@ -88,9 +88,16 @@ func SetupRoutes(app *fiber.App, cfg *config.Config, db *gorm.DB, fpWorker *work
 	empGroup.Get("/pending", empH.GetPendingRegistrations)
 	empGroup.Put("/pending/:id", rbac.RequirePermission("employees", "manage"), empH.UpdatePendingRegistration)
 	empGroup.Delete("/pending/:id", rbac.RequirePermission("employees", "manage"), empH.DeletePendingRegistration)
+	/* Impor Excel karyawan + kompetensi alat berat — dua langkah:
+	   preview (tidak menulis apa pun) lalu commit. Template ikut `manage`
+	   walau hanya membaca master: ia bagian dari alur tulis, dan isinya
+	   membocorkan daftar Departemen/Posisi internal.
+	   Di ATAS "/:nik" mengikuti alasan yang sama dengan /pending. */
+	empGroup.Get("/import/template", rbac.RequirePermission("employees", "manage"), empH.DownloadImportTemplate)
+	empGroup.Post("/import/preview", rbac.RequirePermission("employees", "manage"), empH.PreviewImportEmployees)
+	empGroup.Post("/import", rbac.RequirePermission("employees", "manage"), empH.ImportEmployees)
 	empGroup.Get("/:nik", empH.GetEmployeeByNIK)
 	empGroup.Post("/", rbac.RequirePermission("employees", "manage"), empH.CreateEmployee)
-	empGroup.Post("/import", rbac.RequirePermission("employees", "manage"), empH.ImportEmployees)
 	empGroup.Put("/:nik", rbac.RequirePermission("employees", "manage"), empH.UpdateEmployee)
 	empGroup.Delete("/:nik", rbac.RequirePermission("employees", "manage"), empH.DeleteEmployee)
 
@@ -170,6 +177,11 @@ func SetupRoutes(app *fiber.App, cfg *config.Config, db *gorm.DB, fpWorker *work
 	masterGroup.Get("/:category", masterH.GetMasterByCategory)
 	masterGroup.Get("/:category/export", masterH.ExportMaster)
 	masterGroup.Post("/:category", rbac.RequirePermission("master", "manage"), masterH.CreateMasterEntry)
+	/* Impor terpandu Eq. Class & Type EGI — dua langkah: preview (tidak
+	   menulis apa pun) lalu commit. Kategori lain masih memakai jalur
+	   generik lama lewat POST /import yang sama. */
+	masterGroup.Get("/:category/import/template", rbac.RequirePermission("master", "manage"), masterH.DownloadMasterImportTemplate)
+	masterGroup.Post("/:category/import/preview", rbac.RequirePermission("master", "manage"), masterH.PreviewImportMaster)
 	masterGroup.Post("/:category/import", rbac.RequirePermission("master", "manage"), masterH.ImportMaster)
 	masterGroup.Put("/:category/:id", rbac.RequirePermission("master", "manage"), masterH.UpdateMasterEntry)
 	masterGroup.Delete("/:category/:id", rbac.RequirePermission("master", "manage"), masterH.DeleteMasterEntry)

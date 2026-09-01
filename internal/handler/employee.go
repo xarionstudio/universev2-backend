@@ -26,9 +26,9 @@ type EmployeeHandler struct {
 	uploadDir string
 }
 
-func NewEmployeeHandler(repo *repository.EmployeeRepo, settingsRepo *repository.SettingsRepo, uploadDir string) *EmployeeHandler {
+func NewEmployeeHandler(repo *repository.EmployeeRepo, settingsRepo *repository.SettingsRepo, masterRepo *repository.MasterRepo, uploadDir string) *EmployeeHandler {
 	return &EmployeeHandler{
-		empSvc:    service.NewEmployeeService(repo, settingsRepo),
+		empSvc:    service.NewEmployeeService(repo, settingsRepo, masterRepo),
 		uploadDir: uploadDir,
 	}
 }
@@ -252,50 +252,89 @@ func (h *EmployeeHandler) UploadPhoto(c fiber.Ctx) error {
 	})
 }
 
-// ImportEmployees godoc
-// POST /api/employees/import
-// Content-Type: multipart/form-data
-// Field: file (.xlsx)
-func (h *EmployeeHandler) ImportEmployees(c fiber.Ctx) error {
+// readImportFile membaca berkas Excel dari field form `file`, dipakai
+// bersama oleh preview dan commit supaya keduanya menolak berkas yang sama.
+func readImportFile(c fiber.Ctx) ([]byte, string, error) {
 	file, err := c.FormFile("file")
 	if err != nil {
-		return response.Error(c, fiber.StatusBadRequest, "Excel file is required (field: 'file')")
+		return nil, "", fmt.Errorf("Excel file is required (field: 'file')")
 	}
-
-	// Validate extension
 	fname := strings.ToLower(file.Filename)
 	if !strings.HasSuffix(fname, ".xlsx") && !strings.HasSuffix(fname, ".xls") {
-		return response.Error(c, fiber.StatusBadRequest, "Only .xlsx or .xls files are accepted")
+		return nil, "", fmt.Errorf("Only .xlsx or .xls files are accepted")
 	}
-
-	// Validate file size (max 10MB)
 	const maxSize = 10 << 20
 	if file.Size > maxSize {
-		return response.Error(c, fiber.StatusBadRequest, "File size exceeds 10MB limit")
+		return nil, "", fmt.Errorf("File size exceeds 10MB limit")
 	}
-
-	// Read file bytes
 	f, err := file.Open()
 	if err != nil {
-		return response.Error(c, fiber.StatusInternalServerError, "Failed to open uploaded file")
+		return nil, "", fmt.Errorf("Failed to open uploaded file")
 	}
 	defer f.Close()
-
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return response.Error(c, fiber.StatusInternalServerError, "Failed to read file")
+		return nil, "", fmt.Errorf("Failed to read file")
 	}
+	return data, file.Filename, nil
+}
 
-	imported, skipped, rowErrors, err := h.empSvc.ImportEmployeesFromExcel(data)
+// DownloadImportTemplate godoc
+// GET /api/employees/import/template
+//
+// Template dibuat ulang tiap unduh agar sheet Referensi-nya (Type EGI per
+// Eq. Class, Departemen, Posisi) selalu berisi master yang berlaku saat ini.
+func (h *EmployeeHandler) DownloadImportTemplate(c fiber.Ctx) error {
+	data, err := h.empSvc.EmployeeImportTemplate()
 	if err != nil {
-		return response.Error(c, fiber.StatusBadRequest, "Import failed: "+err.Error())
+		return response.Error(c, fiber.StatusInternalServerError, "Failed to generate template: "+err.Error())
 	}
+	c.Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	c.Set("Content-Disposition", `attachment; filename="template-karyawan-kompetensi.xlsx"`)
+	// Template dibangkitkan ULANG tiap unduh karena isinya mengikuti master
+	// (Type EGI, Departemen, Posisi) — URL-nya tetap sama sementara isinya
+	// berubah, persis bentuk yang disajikan basi oleh cache browser.
+	c.Set("Cache-Control", "no-store")
+	return c.Send(data)
+}
 
-	return response.Success(c, fiber.StatusOK, fmt.Sprintf("Import completed: %d imported, %d skipped", imported, skipped), fiber.Map{
-		"imported": imported,
-		"skipped":  skipped,
-		"errors":   rowErrors,
-	})
+// PreviewImportEmployees godoc
+// POST /api/employees/import/preview
+// Content-Type: multipart/form-data — field: file (.xlsx)
+//
+// Tidak menulis apa pun: memulangkan rencana per baris (baru/diperbarui/
+// tidak berubah/pending), daftar error yang memblokir, dan peringatan.
+func (h *EmployeeHandler) PreviewImportEmployees(c fiber.Ctx) error {
+	data, fname, err := readImportFile(c)
+	if err != nil {
+		return response.Error(c, fiber.StatusBadRequest, err.Error())
+	}
+	preview, err := h.empSvc.PreviewEmployeeImport(data, fname)
+	if err != nil {
+		return response.Error(c, fiber.StatusBadRequest, err.Error())
+	}
+	return response.Success(c, fiber.StatusOK, "Import preview ready", preview)
+}
+
+// ImportEmployees godoc
+// POST /api/employees/import
+// Content-Type: multipart/form-data — field: file (.xlsx)
+//
+// Berkasnya di-parse dan divalidasi ULANG di sini, bukan mengandalkan
+// preview: berkas bisa berubah, dan master bisa bergeser di antara dua
+// langkah. Berkas yang masih punya error ditolak utuh (422).
+func (h *EmployeeHandler) ImportEmployees(c fiber.Ctx) error {
+	data, fname, err := readImportFile(c)
+	if err != nil {
+		return response.Error(c, fiber.StatusBadRequest, err.Error())
+	}
+	res, err := h.empSvc.CommitEmployeeImport(data, fname)
+	if err != nil {
+		return response.Error(c, fiber.StatusUnprocessableEntity, err.Error())
+	}
+	return response.Success(c, fiber.StatusOK, fmt.Sprintf(
+		"Import selesai: %d baru, %d diperbarui, %d kompetensi",
+		res.Created, res.Updated, res.KompUpdated), res)
 }
 
 // GetPendingRegistrations godoc

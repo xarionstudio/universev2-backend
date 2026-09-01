@@ -9,6 +9,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 
+	"universev/internal/export"
 	"universev/internal/model"
 	"universev/internal/service"
 	"universev/pkg/response"
@@ -147,47 +148,109 @@ func (h *MasterHandler) DeleteMasterEntry(c fiber.Ctx) error {
 	return response.Success(c, fiber.StatusOK, "Master entry deleted", nil)
 }
 
+// readMasterImportFile membaca berkas Excel dari field form `file`,
+// dipakai bersama preview dan commit supaya keduanya menolak berkas yang sama.
+func readMasterImportFile(c fiber.Ctx) ([]byte, string, error) {
+	file, err := c.FormFile("file")
+	if err != nil {
+		return nil, "", fmt.Errorf("Excel file is required (field: 'file')")
+	}
+	fname := strings.ToLower(file.Filename)
+	if !strings.HasSuffix(fname, ".xlsx") && !strings.HasSuffix(fname, ".xls") {
+		return nil, "", fmt.Errorf("Only .xlsx or .xls files are accepted")
+	}
+	const maxSize = 10 << 20
+	if file.Size > maxSize {
+		return nil, "", fmt.Errorf("File size exceeds 10MB limit")
+	}
+	f, err := file.Open()
+	if err != nil {
+		return nil, "", fmt.Errorf("Failed to open uploaded file")
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, "", fmt.Errorf("Failed to read file")
+	}
+	return data, file.Filename, nil
+}
+
+// DownloadMasterImportTemplate godoc
+// GET /api/master/:category/import/template
+//
+// Hanya untuk kategori yang punya impor terpandu (Eq. Class, Type EGI).
+// Template Type EGI membawa sheet Referensi berisi kode Eq. Class yang
+// berlaku saat ini, jadi dibangkitkan ulang tiap unduh.
+func (h *MasterHandler) DownloadMasterImportTemplate(c fiber.Ctx) error {
+	cat := c.Params("category")
+	if isTrimmedEmpty(cat) {
+		return response.Error(c, fiber.StatusBadRequest, "Category parameter is required")
+	}
+	data, err := h.masterSvc.MasterImportTemplate(cat)
+	if err != nil {
+		return response.Error(c, fiber.StatusBadRequest, err.Error())
+	}
+	c.Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	c.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="template-master-%s.xlsx"`, cat))
+	// Isinya mengikuti master (daftar Eq. Class), sementara URL-nya tetap —
+	// persis bentuk yang disajikan basi oleh cache browser.
+	c.Set("Cache-Control", "no-store")
+	return c.Send(data)
+}
+
+// PreviewImportMaster godoc
+// POST /api/master/:category/import/preview
+//
+// Tidak menulis apa pun: memulangkan rencana per baris (baru/diperbarui/
+// tidak berubah), error yang memblokir, dan peringatan.
+func (h *MasterHandler) PreviewImportMaster(c fiber.Ctx) error {
+	cat := c.Params("category")
+	if isTrimmedEmpty(cat) {
+		return response.Error(c, fiber.StatusBadRequest, "Category parameter is required")
+	}
+	data, fname, err := readMasterImportFile(c)
+	if err != nil {
+		return response.Error(c, fiber.StatusBadRequest, err.Error())
+	}
+	preview, err := h.masterSvc.PreviewMasterImport(cat, data, fname)
+	if err != nil {
+		return response.Error(c, fiber.StatusBadRequest, err.Error())
+	}
+	return response.Success(c, fiber.StatusOK, "Import preview ready", preview)
+}
+
 // ImportMaster godoc
 // POST /api/master/:category/import
-// Content-Type: multipart/form-data
-// Field: file (.xlsx)
+// Content-Type: multipart/form-data — field: file (.xlsx)
+//
+// Kategori dengan impor terpandu (Eq. Class, Type EGI) mem-parse dan
+// memvalidasi ULANG berkasnya di sini, bukan memercayai preview, dan
+// menolak berkas bercacat seluruhnya (422). Kategori lain masih memakai
+// jalur generik lama.
 func (h *MasterHandler) ImportMaster(c fiber.Ctx) error {
 	cat := c.Params("category")
 	if isTrimmedEmpty(cat) {
 		return response.Error(c, fiber.StatusBadRequest, "Category parameter is required")
 	}
 
-	file, err := c.FormFile("file")
+	data, fname, err := readMasterImportFile(c)
 	if err != nil {
-		return response.Error(c, fiber.StatusBadRequest, "Excel file is required (field: 'file')")
+		return response.Error(c, fiber.StatusBadRequest, err.Error())
 	}
 
-	fname := strings.ToLower(file.Filename)
-	if !strings.HasSuffix(fname, ".xlsx") && !strings.HasSuffix(fname, ".xls") {
-		return response.Error(c, fiber.StatusBadRequest, "Only .xlsx or .xls files are accepted")
-	}
-
-	const maxSize = 10 << 20 // 10 MB
-	if file.Size > maxSize {
-		return response.Error(c, fiber.StatusBadRequest, "File size exceeds 10MB limit")
-	}
-
-	f, err := file.Open()
-	if err != nil {
-		return response.Error(c, fiber.StatusInternalServerError, "Failed to open uploaded file")
-	}
-	defer f.Close()
-
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return response.Error(c, fiber.StatusInternalServerError, "Failed to read file")
+	if export.MasterImportCategories[cat] {
+		res, cerr := h.masterSvc.CommitMasterImport(cat, data, fname)
+		if cerr != nil {
+			return response.Error(c, fiber.StatusUnprocessableEntity, cerr.Error())
+		}
+		return response.Success(c, fiber.StatusOK, fmt.Sprintf(
+			"Import selesai: %d baru, %d diperbarui", res.Created, res.Updated), res)
 	}
 
 	imported, err := h.masterSvc.ImportFromExcel(cat, data)
 	if err != nil {
 		return response.Error(c, fiber.StatusBadRequest, "Import failed: "+err.Error())
 	}
-
 	return response.Success(c, fiber.StatusOK,
 		fmt.Sprintf("Import completed: %d entries imported into category '%s'", imported, cat),
 		fiber.Map{"imported": imported, "category": cat},

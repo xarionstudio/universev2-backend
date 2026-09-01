@@ -475,57 +475,76 @@ func GenerateRosterExcel(key string, month string, dept string, rows []model.Ros
 
 // ── Employee Excel ────────────────────────────────────────────────────────────
 
-var employeeHeaders = []string{
-	"NIK", "Nama", "Departemen", "Posisi", "Simper", "Status",
-	"Perusahaan", "Jenis Alat", "No. HP", "BPJS", "Golongan Darah",
-	"Mess", "Kamar", "Tgl Masuk", "Tgl Exp",
-}
-
-// GenerateEmployeeExcel creates an xlsx export of a slice of employees.
+// GenerateEmployeeExcel menghasilkan xlsx Data Karyawan.
+//
+// Bentuknya SAMA dengan template impor (dua sheet, kolom yang sama) supaya
+// hasil export bisa disunting lalu diimpor balik tanpa disusun ulang —
+// itulah jalur kerja admin yang sebenarnya: unduh data yang ada, perbaiki
+// masa berlaku SIMPER-nya, unggah kembali.
 func GenerateEmployeeExcel(employees []model.Employee) ([]byte, error) {
 	f := excelize.NewFile()
 	defer f.Close()
 
-	sheet := "Employees"
-	idx, err := f.NewSheet(sheet)
-	if err != nil {
+	if _, err := f.NewSheet(SheetEmployees); err != nil {
 		return nil, err
 	}
-	f.SetActiveSheet(idx)
-	_ = f.DeleteSheet("Sheet1")
-
-	_ = f.SetCellValue(sheet, "A1", "DATA KARYAWAN - UniverseV2 System")
-	_ = f.SetCellValue(sheet, "A2", fmt.Sprintf("Generated: %s", time.Now().Format("2006-01-02 15:04")))
-
-	for colIdx, h := range employeeHeaders {
-		cell, _ := excelize.CoordinatesToCellName(colIdx+1, 4)
-		_ = f.SetCellValue(sheet, cell, h)
+	if _, err := f.NewSheet(SheetCompetencies); err != nil {
+		return nil, err
 	}
 
+	for colIdx, h := range EmployeeSheetHeaders {
+		cell, _ := excelize.CoordinatesToCellName(colIdx+1, 1)
+		_ = f.SetCellValue(SheetEmployees, cell, h)
+	}
+	for colIdx, h := range CompetencySheetHeaders {
+		cell, _ := excelize.CoordinatesToCellName(colIdx+1, 1)
+		_ = f.SetCellValue(SheetCompetencies, cell, h)
+	}
+
+	kompRow := 2
 	for rowIdx, emp := range employees {
-		r := rowIdx + 5
+		r := rowIdx + 2
 		vals := []interface{}{
-			emp.NIK, emp.Name, emp.Dept, emp.Pos, emp.Simper, emp.Status,
-			emp.Company, emp.Equip, emp.HP, emp.BPJS, emp.Blood,
-			emp.Mess, emp.Kamar, emp.Join, emp.Exp,
+			emp.NIK, emp.Name, emp.Dept, emp.Pos, emp.Status, emp.Company,
+			emp.Equip, emp.Simper, dateCell(emp.SimperExp), emp.License, emp.MCU,
+			emp.Blood, emp.BPJS, emp.Mess, emp.Kamar, emp.HP,
+			emp.Emergency, dateCell(emp.Join), dateCell(emp.Exp),
 		}
 		for colIdx, v := range vals {
 			cell, _ := excelize.CoordinatesToCellName(colIdx+1, r)
-			_ = f.SetCellValue(sheet, cell, v)
+			_ = f.SetCellValue(SheetEmployees, cell, v)
+		}
+
+		for _, k := range emp.Komp {
+			kvals := []interface{}{emp.NIK, k.Eq, k.Class, dateCell(k.Exp), k.Simper}
+			for colIdx, v := range kvals {
+				cell, _ := excelize.CoordinatesToCellName(colIdx+1, kompRow)
+				_ = f.SetCellValue(SheetCompetencies, cell, v)
+			}
+			kompRow++
 		}
 	}
 
-	var buf bytes.Buffer
-	if err := f.Write(&buf); err != nil {
+	f.SetActiveSheet(1)
+	_ = f.DeleteSheet("Sheet1")
+
+	buf, err := f.WriteToBuffer()
+	if err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
 }
 
-// ParseEmployeeExcel reads an xlsx file and returns a slice of Employee models.
-// Expected column order matches GenerateEmployeeExcel / employeeHeaders.
-// Row 1-3 are treated as header/metadata rows and skipped; data starts at row 4
-// or wherever the first row with a valid NIK value appears.
+// dateCell memangkas nilai kolom DATE yang dipulangkan GORM sebagai
+// RFC3339 penuh ("2026-12-01T00:00:00Z") menjadi "2026-12-01" — bentuk
+// yang dibaca balik oleh parser impor dan yang dibaca manusia di Excel.
+func dateCell(s string) string {
+	if len(s) >= 10 {
+		return s[:10]
+	}
+	return s
+}
+
 // WriteUnitDBExcel menghasilkan xlsx daftar unit (GET /api/units/db/export).
 // Status diringkas satu kolom: breakdown > standby > ready > nonaktif —
 // urutan prioritas yang sama dengan papan Status Unit.
@@ -567,94 +586,6 @@ func WriteUnitDBExcel(units []model.UnitDb) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
-}
-
-func ParseEmployeeExcel(data []byte) ([]model.Employee, error) {
-	f, err := excelize.OpenReader(bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("cannot open excel: %w", err)
-	}
-	defer f.Close()
-
-	sheets := f.GetSheetList()
-	if len(sheets) == 0 {
-		return nil, fmt.Errorf("no sheets found in excel file")
-	}
-	sheet := sheets[0]
-
-	rows, err := f.GetRows(sheet)
-	if err != nil {
-		return nil, fmt.Errorf("cannot read rows: %w", err)
-	}
-
-	var employees []model.Employee
-	// Skip rows until we find one where first cell looks like a NIK (non-empty, not a header word)
-	dataStarted := false
-	for _, row := range rows {
-		if len(row) == 0 {
-			continue
-		}
-		first := strings.TrimSpace(row[0])
-		// Detect header rows by checking if first cell is a known header keyword
-		if !dataStarted {
-			if strings.EqualFold(first, "NIK") {
-				dataStarted = true
-			}
-			continue
-		}
-		if first == "" {
-			continue
-		}
-
-		emp := model.Employee{}
-		if len(row) > 0 {
-			emp.NIK = strings.TrimSpace(row[0])
-		}
-		if len(row) > 1 {
-			emp.Name = strings.TrimSpace(row[1])
-		}
-		if len(row) > 2 {
-			emp.Dept = strings.TrimSpace(row[2])
-		}
-		if len(row) > 3 {
-			emp.Pos = strings.TrimSpace(row[3])
-		}
-		if len(row) > 4 {
-			emp.Simper = strings.TrimSpace(row[4])
-		}
-		if len(row) > 5 {
-			emp.Status = strings.TrimSpace(row[5])
-		}
-		if len(row) > 6 {
-			emp.Company = strings.TrimSpace(row[6])
-		}
-		if len(row) > 7 {
-			emp.Equip = strings.TrimSpace(row[7])
-		}
-		if len(row) > 8 {
-			emp.HP = strings.TrimSpace(row[8])
-		}
-		if len(row) > 9 {
-			emp.BPJS = strings.TrimSpace(row[9])
-		}
-		if len(row) > 10 {
-			emp.Blood = strings.TrimSpace(row[10])
-		}
-		if len(row) > 11 {
-			emp.Mess = strings.TrimSpace(row[11])
-		}
-		if len(row) > 12 {
-			emp.Kamar = strings.TrimSpace(row[12])
-		}
-		if len(row) > 13 {
-			emp.Join = strings.TrimSpace(row[13])
-		}
-		if len(row) > 14 {
-			emp.Exp = strings.TrimSpace(row[14])
-		}
-		employees = append(employees, emp)
-	}
-	return employees, nil
 }
 
 // ── MasterExcelEntry represents a generic excel import/export row ──

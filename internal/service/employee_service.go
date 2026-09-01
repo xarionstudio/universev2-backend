@@ -20,11 +20,14 @@ type EmployeeService struct {
 	// departemen divalidasi, posisi baru dibuat otomatis. Boleh nil (mis.
 	// test lama); impor lalu berperilaku seperti dulu tanpa kedua fitur itu.
 	settingsRepo *repository.SettingsRepo
+	// Master Type EGI / Eq. Class — dipakai impor Excel untuk memvalidasi
+	// kompetensi alat berat. Boleh nil; validasi Type EGI lalu dilewati.
+	masterRepo *repository.MasterRepo
 }
 
 // NewEmployeeService creates a new EmployeeService
-func NewEmployeeService(repo *repository.EmployeeRepo, settingsRepo *repository.SettingsRepo) *EmployeeService {
-	return &EmployeeService{repo: repo, settingsRepo: settingsRepo}
+func NewEmployeeService(repo *repository.EmployeeRepo, settingsRepo *repository.SettingsRepo, masterRepo *repository.MasterRepo) *EmployeeService {
+	return &EmployeeService{repo: repo, settingsRepo: settingsRepo, masterRepo: masterRepo}
 }
 
 // GetEmployees returns a list of employees with optional filters
@@ -45,7 +48,7 @@ func (s *EmployeeService) GetEmployeeByNIK(nik string) (*model.Employee, error) 
 }
 
 // normalizeMedMonitor memvalidasi Tingkat Pantau riwayat medis — kolomnya
-// ber-CHECK constraint ('', low, medium, high), jadi nilai liar harus ditolak
+// ber-CHECK constraint (”, low, medium, high), jadi nilai liar harus ditolak
 // di sini dengan pesan yang bisa dipetakan handler ke 422.
 func normalizeMedMonitor(v string) (string, error) {
 	m := strings.ToLower(strings.TrimSpace(v))
@@ -237,82 +240,6 @@ func (s *EmployeeService) UpdatePhoto(nik string, photoURL string) error {
 // GetEmployeesPaginated returns paginated employees with advanced filter support.
 func (s *EmployeeService) GetEmployeesPaginated(f filter.Params, p pagination.Params) ([]model.Employee, int64, error) {
 	return s.repo.ListPaginated(f, p)
-}
-
-// ImportEmployeesFromExcel reads an xlsx file and bulk-creates employees.
-// Returns counts of imported, skipped records and any row-level errors.
-func (s *EmployeeService) ImportEmployeesFromExcel(data []byte) (imported, skipped int, rowErrors []string, err error) {
-	employees, parseErr := export.ParseEmployeeExcel(data)
-	if parseErr != nil {
-		return 0, 0, nil, fmt.Errorf("failed to parse excel: %w", parseErr)
-	}
-
-	// Departemen adalah daftar TERKONTROL (auth_form_options): baris dengan
-	// departemen tak dikenal DITAHAN ke Pending Registrasi, bukan dibuat —
-	// beda satu huruf saja sudah memecah filter dan opsi register. Posisi
-	// lebih longgar: yang belum ada dibuat otomatis ke daftar opsi.
-	deptSet := s.authOptionSet("department")
-	posSet := s.authOptionSet("position")
-
-	for _, emp := range employees {
-		if !internalpkg.IsValidNIK(emp.NIK) {
-			skipped++
-			rowErrors = append(rowErrors, fmt.Sprintf("NIK %q: invalid (digits only)", emp.NIK))
-			continue
-		}
-		if internalpkg.IsTrimmedEmpty(emp.Name) {
-			skipped++
-			rowErrors = append(rowErrors, fmt.Sprintf("NIK %q: name is required", emp.NIK))
-			continue
-		}
-
-		existing, _ := s.repo.GetByNIK(emp.NIK)
-		if existing != nil {
-			skipped++
-			rowErrors = append(rowErrors, fmt.Sprintf("NIK %q: already exists, skipped", emp.NIK))
-			continue
-		}
-
-		e := emp // avoid loop-var capture
-		e.Name = internalpkg.UpperTrim(e.Name)
-		e.Dept = internalpkg.UpperTrim(e.Dept)
-		e.Pos = internalpkg.UpperTrim(e.Pos)
-
-		if s.settingsRepo != nil && !deptSet[e.Dept] {
-			// termasuk departemen kosong — karyawan tanpa departemen tidak
-			// bisa difilter di mana-mana
-			_ = s.repo.UpsertPending(&model.PendingRegistration{
-				NIK:    e.NIK,
-				Name:   e.Name,
-				Dept:   e.Dept,
-				Pos:    e.Pos,
-				Reason: "department not recognized",
-			})
-			skipped++
-			rowErrors = append(rowErrors, fmt.Sprintf("NIK %q: department %q is not recognized — moved to Pending Registrasi", e.NIK, e.Dept))
-			continue
-		}
-		if s.settingsRepo != nil && e.Pos != "" && !posSet[e.Pos] {
-			// gagal (mis. kalah balapan unique) tidak menghalangi impor —
-			// posisinya tinggal tidak tercatat sebagai opsi
-			if cerr := s.settingsRepo.CreateAuthOption(&model.AuthFormOption{
-				Kind:   "position",
-				Name:   e.Pos,
-				Active: true,
-			}); cerr == nil {
-				posSet[e.Pos] = true
-			}
-		}
-
-		if createErr := s.repo.Create(&e); createErr != nil {
-			skipped++
-			rowErrors = append(rowErrors, fmt.Sprintf("NIK %q: %v", emp.NIK, createErr))
-			continue
-		}
-		s.repo.DeletePendingByNIK(e.NIK)
-		imported++
-	}
-	return imported, skipped, rowErrors, nil
 }
 
 // authOptionSet memuat daftar resmi Posisi/Departemen (auth_form_options)
